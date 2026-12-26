@@ -46,7 +46,11 @@ def main():
     window = subprocess.Popen([install.executable(env)])
     time.sleep(20)
     check("window stays open", window.poll() is None)
-    window.terminate()
+    if env.platform == "windows":
+        # A one-file program is two processes. Close both, as closing the window does.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(window.pid)], check=True)
+    else:
+        window.terminate()
     window.wait(timeout=60)
 
     # Now make the system's scheduler start it.
@@ -67,7 +71,14 @@ def main():
     subprocess.run([install.executable(env), "uninstall"], check=True, timeout=180)
     check("hourly check removed", not schedule.is_installed(env))
     check("saved data removed", not os.path.exists(tracker.state_dir(env)))
-    wait_for("program removed", lambda: not os.path.exists(install.program_path(env)), 90)
+    try:
+        wait_for("program removed", lambda: not os.path.exists(install.program_path(env)), 90)
+    except SystemExit:
+        folder = install.program_path(env)
+        print("left in the program folder:", os.listdir(folder))
+        if env.platform == "windows":
+            subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {install.NAME}.exe"])
+        raise
 
 
 if __name__ == "__main__":
