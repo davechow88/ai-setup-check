@@ -60,7 +60,9 @@ def load(folder, result):
             state = json.load(handle)
         if state.get("version") != VERSION or not all(
             isinstance(state.get(k), dict) for k in ("items", "expected", "seen")
-        ):
+        ) or not all(isinstance(state.get(k, {}), dict) for k in ("pending", "seen_app")):
+            raise ValueError
+        if not all(isinstance(v, list) for v in state.get("pending", {}).values()):
             raise ValueError
         if not all(isinstance(v, dict) and "fp" in v for v in state["items"].values()):
             raise ValueError
@@ -130,25 +132,40 @@ def _change_finding(item, flag):
 
 
 def _recovered(state, result, first):
-    """Apps where something unreadable when first seen can now be read.
+    """Files and folders unreadable at the first check that can now be read.
 
-    Their items were there all along, so they are not reported as new.
+    What is in them was there all along, so it is not reported as new.
     """
     failing = {}
     for app, what in result.failures:
-        failing.setdefault(app, set()).add(_key(what))
+        path = what.rsplit(" in ", 1)[-1]
+        found = failing.setdefault(app, set())
+        found.add(_key(path))
+        if os.path.basename(path) == "installed_plugins.json":
+            found.add(_key(os.path.dirname(path)))
     if first:
         state["pending"] = {app: sorted(found) for app, found in failing.items()}
         return set()
     recovered, pending = set(), {}
     for app, before in state.get("pending", {}).items():
         still = set(before) & failing.get(app, set())
-        if still != set(before):
-            recovered.add(app)
+        recovered |= set(before) - still
         if still:
             pending[app] = sorted(still)
     state["pending"] = pending
     return recovered
+
+
+def _was_there(item, recovered):
+    """True if the item sits in something that has only now become readable."""
+    if not recovered:
+        return False
+    places = {_APP[item.source], item.location, item.location.split(" (")[0]}
+    path = item.location
+    while os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+        places.add(path)
+    return any(_key(place) in recovered for place in places if place)
 
 
 def compare(state, result, first):
@@ -160,17 +177,22 @@ def compare(state, result, first):
         key, mark = _key(item.id), fingerprint(item)
         present.add(key)
         old = items.get(key)
-        if old is not None and item.data.get("incomplete"):
-            mark = old["fp"]  # part of it could not be read just now
+        partial = bool(item.data.get("incomplete"))
+        if old is not None and partial:
+            mark, partial = old["fp"], old.get("partial", False)  # could not be read just now
+        elif old is not None and old.get("partial"):
+            old = {**old, "fp": mark}  # first complete reading
         prints[item.id] = mark
         if old is None:
-            quiet = first or _APP[item.source] in recovered
+            quiet = first or _was_there(item, recovered)
             flag = None if quiet or item.kind not in _WATCHED else "new"
         elif old["fp"] != mark:
             flag = None if item.kind not in _WATCHED else (old.get("flag") or "changed")
         else:
             flag = old.get("flag")
         items[key] = {"fp": mark, "flag": flag, "app": _APP[item.source]}
+        if partial:
+            items[key]["partial"] = True
         if flag:
             result.findings.append(_change_finding(item, flag))
 
@@ -209,6 +231,12 @@ def check(env, result, announce=None):
     with locked(folder):
         state, first = load(folder, result)
         prints = compare(state, result, first)
+        if announce:
+            # A first summary that could not be shown is still owed.
+            if first:
+                state["summary_owed"] = bool(result.fresh)
+            elif state.get("summary_owed"):
+                result.first_check = True
         apps = {item.id: _APP[item.source] for item in result.items}
         seen, seen_app = {}, {}
         # What was announced before stays announced while its app cannot be read.
@@ -229,6 +257,7 @@ def check(env, result, announce=None):
         return
     with locked(folder):
         state, _ = load(folder, result)
+        state["summary_owed"] = False
         for key in delivered:
             if key in reported:
                 state["seen"][key], state.setdefault("seen_app", {})[key] = reported[key]

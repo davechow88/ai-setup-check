@@ -20,8 +20,9 @@ from .servers import add_servers
 
 SOURCE = "claude_code"
 _SCRIPT = re.compile(r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|bat|cmd|rb|pl)$", re.I)
-_MAX_SCRIPT = 1024 * 1024
+_MAX_SCRIPT = 200_000
 _MAX_FILES = 3000
+_MAX_SCRIPT_TOTAL = 2_000_000
 # Settings whose value is a command that Claude Code runs by itself.
 _HELPERS = (
     "apiKeyHelper", "otelHeadersHelper", "customHeadersHelper", "statusLine", "fileSuggestion",
@@ -69,6 +70,20 @@ class _Collector:
             if scrub.text(value)[1]:
                 secret_names.append(key)
             self.result.skip(f"{key} in {location}", "this command runs automatically and what it does is not checked")
+        stack = [data.get("pluginConfigs")]
+        for _ in range(2000):
+            if not stack:
+                break
+            node = stack.pop()
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if isinstance(value, str):
+                        if scrub.pair(key, safe.shortened(value, self.result, f"pluginConfigs in {location}"))[1]:
+                            secret_names.append(f"pluginConfigs.{safe_setting_name(key)}")
+                    else:
+                        stack.append(value)
+            elif isinstance(node, list):
+                stack.extend(node[:100])
         if scope == "managed":
             add_servers(self.result, SOURCE, location, data.get("managedMcpServers"))
         if secret_names:
@@ -79,8 +94,10 @@ class _Collector:
             rules, rule_secrets = {}, []
             for key in ("allow", "deny", "ask"):
                 rules[key] = []
-                for rule in want_list(permissions.get(key), self.result, f"permissions.{key} in {location}"):
-                    safe_rule, found = scrub.text(rule)
+                what = f"permissions.{key} in {location}"
+                entries = want_list(permissions.get(key), self.result, what)
+                for rule in safe.capped(entries, self.result, what, 2000):
+                    safe_rule, found = scrub.text(safe.shortened(rule, self.result, what, 2000))
                     rules[key].append(safe_rule)
                     if found:
                         rule_secrets.append(f"permissions.{key}")
@@ -95,6 +112,9 @@ class _Collector:
 
     # Hooks -------------------------------------------------------------------
 
+    script_cache = None
+    script_budget = _MAX_SCRIPT_TOTAL
+
     def hooks(self, hooks, location, project=None, plugin_root=None, key_location=""):
         if hooks is None:
             return
@@ -102,9 +122,9 @@ class _Collector:
         scrub = self.result.scrubber
         for event, groups in want_dict(hooks, self.result, what).items():
             number = 0
-            for group in want_list(groups, self.result, what):
+            for group in safe.capped(want_list(groups, self.result, what), self.result, what):
                 group = want_dict(group, self.result, what)
-                for handler in want_list(group.get("hooks"), self.result, what):
+                for handler in safe.capped(want_list(group.get("hooks"), self.result, what), self.result, what):
                     handler = want_dict(handler, self.result, what)
                     number += 1
                     kind = handler.get("type")
@@ -119,7 +139,8 @@ class _Collector:
                     if kind == "command":
                         args = want_list(handler.get("args"), self.result, what)
                         words = [str(handler.get("command", ""))] + [str(a) for a in args]
-                        command, found = scrub.text(" ".join(words))
+                        words = [safe.shortened(w, self.result, what) for w in safe.capped(words, self.result, what)]
+                        command, found = scrub.text(safe.shortened(" ".join(words), self.result, what))
                         data["command"] = command
                         if found:
                             data["secret_settings"].append("hook command")
@@ -159,13 +180,25 @@ class _Collector:
                 path = self.env.home + path[1:]
             if not os.path.isabs(path):
                 path = os.path.join(project, path) if project else ""
-            before = len(self.result.failures)
-            text = safe.read_text(path, self.result, _MAX_SCRIPT) if path else None
-            failed = failed or len(self.result.failures) > before
+            if path not in self.script_cache:
+                text, locked = None, False
+                if path and self.script_budget > 0:
+                    before = len(self.result.not_checked)
+                    text = safe.read_text(path, self.result, _MAX_SCRIPT) if path else None
+                    # Only a passing problem counts: an oversized script is a change.
+                    locked = any("could not" in r for _, r in self.result.not_checked[before:])
+                if text is not None:
+                    self.script_budget -= len(text)
+                    text = self.result.scrubber.local(text)
+                elif path and self.script_budget <= 0:
+                    self.result.skip(path, "too much script text, not read")
+                self.script_cache[path] = (text, locked)
+            text, locked = self.script_cache[path]
+            failed = failed or locked
             if text is None:
                 unread = True
             else:
-                texts.append(self.result.scrubber.local(text))
+                texts.append(text)
         return texts, unread, failed
 
     def frontmatter_hooks(self, folder):
@@ -330,7 +363,9 @@ class _Collector:
         manifest_path = os.path.join(root, ".claude-plugin", "plugin.json")
         manifest = safe.read_json(manifest_path, self.result) or {}
         name = scrub.local(manifest.get("name") or os.path.basename(root)).replace("\n", " ")
+        before = len(self.result.not_checked)
         data = {"version": scrub.local(manifest.get("version", "")), "files": self.folder_digest(root, name)}
+        data["incomplete"] = any("could not read" in r for _, r in self.result.not_checked[before:])
         self.result.add(Item("plugin", SOURCE, root, name, data, f"plugin|{name}"))
 
         for key, default in (("mcpServers", ".mcp.json"), ("hooks", os.path.join("hooks", "hooks.json"))):
@@ -344,6 +379,9 @@ class _Collector:
                     self.result.skip(f"{key} of plugin {name}", "bundled or remote definition is not checked")
                     continue
                 path = os.path.normpath(os.path.join(root, entry))
+                if safe.is_network_path(entry) or safe.is_network_path(path):
+                    self.result.skip(f"{key} of plugin {name}", "network location, not opened")
+                    continue
                 if not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
                     self.result.skip(f"{key} of plugin {name}", "points outside the plugin folder")
                     continue
@@ -388,6 +426,7 @@ class _Collector:
 
 def collect(env, result):
     collector = _Collector(env, result)
+    collector.script_cache = {}
     collector.managed()
     collector.settings_file(os.path.join(collector.config_dir, "settings.json"), "user")
     collector.frontmatter_hooks(collector.config_dir)

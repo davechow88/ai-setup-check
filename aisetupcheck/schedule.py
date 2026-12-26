@@ -135,6 +135,7 @@ def is_installed(env, run=_run):
 
 def remove(env, run=_run, wait=time.sleep):
     if env.platform == "windows":
+        run([_schtasks(), "/End", "/TN", TASK_NAME])  # a running check would save data again
         run([_schtasks(), "/Delete", "/TN", TASK_NAME, "/F"])  # fails if there is none
         if is_installed(env, run):
             raise ScheduleError("Windows did not remove the scheduled task.")

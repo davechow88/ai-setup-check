@@ -25,6 +25,8 @@ _TOKEN = re.compile(
     r"|lin_api_[A-Za-z0-9]{20,512}"
     r"|npm_[A-Za-z0-9]{30,512}"
     r"|hf_[A-Za-z0-9]{30,512}"
+    r"|(?:gsk_|shpat_|sk_test_|dop_v1_|figd_)[A-Za-z0-9]{20,512}"
+    r"|(?:ATATT|tvly-|pplx-|xapp-)[A-Za-z0-9_\-=]{20,512}"
     r"|SG\.[A-Za-z0-9_\-]{16,128}\.[A-Za-z0-9_\-]{16,128}"
     r"|eyJ[A-Za-z0-9_\-]{8,2000}\.[A-Za-z0-9_\-]{8,4000}\.[A-Za-z0-9_\-]{8,1000}"
     r"|hooks\.slack\.com/services/[A-Za-z0-9/]{20,200}"
@@ -34,26 +36,29 @@ _TOKEN = re.compile(
 )
 _STRONG_NAME = re.compile(
     r"api[_\-]?key|apikey|token|secret|passw(or)?d|passwd|passphrase|(^|[_\-])(pass|pwd|pat)($|[_\-])"
-    r"|authorization|cookie|credential|private[_\-]?key|access[_\-]?key|x-auth|subscription[_\-]key",
+    r"|authorization|cookie|credential|private[_\-]?key|access[_\-]?key|x-auth|subscription[_\-]key"
+    r"|account[_\-]?key|master[_\-]?key|(^|[_\-])jwt($|[_\-])",
     re.I,
 )
 # Words that often, but not always, name a secret: the value must look like one.
 _WEAK_NAME = re.compile(r"(^|[_\-])(key|auth|sig)($|[_\-])", re.I)
 # Settings that mention a secret word but hold something else.
 _NOT_SECRET_NAME = re.compile(
-    r"tokeni[sz]|public[_\-]?key|partition|(sort|primary|foreign|cache)[_\-]key"
-    r"|(max|min|num)[_\-]?(output[_\-]?|input[_\-]?|thinking[_\-]?)?tokens?|tokens$"
+    r"tokeni[sz]|public[_\-]?key|partition|(sort|foreign|cache)[_\-]key|^primary[_\-]key$"
+    r"|(max|min|num)[_\-]?(output[_\-]?|input[_\-]?|thinking[_\-]?)?tokens?"
+    r"|(context|completion|prompt|total)[_\-]?tokens$|^tokens$"
     r"|token[_\-]?(limit|count|budget)"
-    r"|[_\-](path|file|dir|url|uri|endpoint|helper|ttl|ms|type|name|ref|id|limit|count)$",
+    r"|[_\-](path|file|dir|url|uri|endpoint|helper|ttl|ms|type|name|ref|id|limit|count|mode|provider|domain"
+    r"|storage|prefix|vault|header|method|device|env|expiry|version|algorithm|location|store)$",
     re.I,
 )
 _PLACEHOLDER = re.compile(
-    r"^(<.*>|\*+|x{4,}|\.\.\.|changeme|change_me|replace_?me|none|null|true|false|\d{1,5}"
+    r"^(<[A-Za-z_\- ]*>|\{\{.*\}\}|[xX]{3,40}([_\-.][xX]{3,40}){0,10}|.{0,40}\.\.\.|[A-Za-z]{0,6}[_\-]your[_\-][A-Za-z_\-]*|\*+|x{4,}|\.\.\.|changeme|change_me|replace_?me|none|null|true|false|\d{1,5}"
     r"|[A-Za-z_]{0,40}_HERE"
     r"|(your|my|insert|replace|add|put|enter|paste)([_\- ][A-Za-z_\- ]{0,40})?[_\- ](key|token|secret|password|here|me))$",
     re.I,
 )
-_REFERENCE = re.compile(r"^(\$\{[A-Za-z_][\w.]{0,80}\}|\$[A-Za-z_]\w{0,80}|%[A-Za-z_]\w{0,80}%|\$env:\w{1,80}|op://.*)$")
+_REFERENCE = re.compile(r"^(\$\{[A-Za-z_][\w.]{0,80}\}|\$[A-Z_][A-Z0-9_]{0,80}|\$[a-z_]{1,80}|%[A-Za-z_]\w{0,80}%|\$env:\w{1,80}|op://.*)$")
 _DEFAULTED = re.compile(r"^\$\{[A-Za-z_]\w{0,80}:-(.+)\}$", re.S)
 _AUTH_SCHEME = re.compile(r"^(bearer|basic|token|apikey)\s+", re.I)
 _WORD = re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{1,64}(?![A-Za-z0-9_\-])")
@@ -67,7 +72,7 @@ _HEADER_NAMES = re.compile(r"authorization|cookie|api[_\-]?key|token|secret|x-au
 _FILE_PATH = re.compile(r"^(~[\\/]|\.{0,2}[\\/]|[A-Za-z]:[\\/]).*?(\.[A-Za-z0-9]{1,8}$|[\\/].*[\\/]|[\\/][^\\/]{0,40}$)")
 _SETTING_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]{0,60}$")
 # A flag whose value is the next argument. Anything else may have the value joined on.
-_SPACED_FLAG = re.compile(r"^(--[A-Za-z][A-Za-z_\-]{0,40}|-(password|passwd|token|secret|apikey|key))$", re.I)
+_SPACED_FLAG = re.compile(r"^(--[A-Za-z][A-Za-z0-9_\-]{0,40}|-(password|passwd|token|secret|apikey|key))$", re.I)
 # The only argument names that are ever printed.
 _KNOWN_FLAGS = {
     "--api-key", "--apikey", "--api-token", "--token", "--access-token", "--auth-token", "--password",
@@ -88,7 +93,13 @@ def literal_secret(value, name=""):
     default = _DEFAULTED.match(value)
     if default:
         value = default.group(1)
-    if len(value) < 4 or _REFERENCE.match(value) or _PLACEHOLDER.match(value) or _FILE_PATH.match(value):
+    if len(value) < 4 or _REFERENCE.match(value) or _PLACEHOLDER.match(value) or value.startswith(("$(", "`", "{{")):
+        return False
+    # A key can start with "/": only trust the path shape where a path is likely.
+    if _FILE_PATH.match(value) and (re.search(r"\.[A-Za-z0-9]{1,8}$", value)
+                                    or not re.search(r"secret|passw|key|token", name, re.I)):
+        return False
+    if name and not _STRONG_NAME.search(name) and not (re.search(r"\d", value) or len(value) >= 20):
         return False
     if name and not _STRONG_NAME.search(name) and len(value) < 8:
         return False
@@ -121,7 +132,7 @@ def _json_secrets(data):
 
 def _find(text):
     """Every secret written in a piece of free text."""
-    found = [m.group(0) for m in _TOKEN.finditer(text)]
+    found = [m.group(0) for m in _TOKEN.finditer(text) if "your" not in m.group(0).lower()]
     found += [m.group(2) for m in _BEARER.finditer(text) if not m.group(2).isalpha() or len(m.group(2)) >= 20]
     found += [m.group(1) for m in _CONNECTION.finditer(text) if literal_secret(m.group(1))]
 
@@ -135,7 +146,9 @@ def _find(text):
         separator, value = match.group(1), match.group(3)
         if separator.isspace() and not name.startswith("-"):
             continue  # ordinary words, such as "refresh token before expiry"
-        if "://" not in value and value.lower() not in ("bearer", "basic") and literal_secret(value, name):
+        if ":" in separator and separator.endswith(" ") and value.isalpha() and value.islower():
+            continue  # prose such as "fix token: handling"
+        if "://" not in value and value.lower() not in ("bearer", "basic", "token", "apikey") and literal_secret(value, name):
             found.append(value)
 
     for match in _USERINFO.finditer(text):
@@ -189,7 +202,12 @@ class Scrubber:
         return "".join(c if c.isprintable() else " " if c in "\r\n\t" else "?" for c in text)
 
     def _hide(self, text, values):
-        for value in sorted(set(values), key=len, reverse=True):
+        values = set(values)
+        if len(values) > 50:  # not a real setting: hide all of it
+            for value in list(values)[:50]:
+                self.remember(value)
+            return HIDDEN
+        for value in sorted(values, key=len, reverse=True):
             self.remember(value)
             text = text.replace(value, HIDDEN)
         return _printable(_TOKEN.sub(HIDDEN, text))
@@ -231,6 +249,15 @@ class Scrubber:
                     safe.append(HIDDEN)
                     names.append(previous if previous.lower() in _KNOWN_FLAGS else where)
                     continue
+            user, colon_mark, password = arg.partition(":")
+            if (
+                index and str(args[index - 1]) in ("-u", "--user") and colon_mark
+                and not re.search(r"docker|podman", str(command), re.I)
+                and not password.isdigit() and literal_secret(password)
+            ):
+                safe.append(self._hide(arg, [password]))
+                names.append(where)
+                continue
             name, equals, _ = arg.partition("=")
             if _SPACED_FLAG.match(arg) and secret_name(arg):
                 flag = arg

@@ -132,8 +132,13 @@ def uninstall(env, run=schedule._run, powershell=_powershell):
         schedule.remove(env, run)
         if env.platform == "windows" and os.path.exists(shortcut_path(env)):
             os.remove(shortcut_path(env))
-        if os.path.isdir(tracker.state_dir(env)):
-            shutil.rmtree(tracker.state_dir(env))
+        folder = tracker.state_dir(env)
+        if os.path.isdir(folder):
+            with tracker.locked(folder):  # let a running check finish saving
+                for name in os.listdir(folder):
+                    if name != "lock":
+                        os.remove(os.path.join(folder, name))
+            shutil.rmtree(folder)
         target = program_path(env)
         if not os.path.isdir(target):
             return
@@ -142,5 +147,5 @@ def uninstall(env, run=schedule._run, powershell=_powershell):
                 raise InstallError(f"Delete this folder yourself: {target}")
         else:
             shutil.rmtree(target)
-    except (OSError, schedule.ScheduleError) as error:
+    except (OSError, schedule.ScheduleError, tracker.Busy) as error:
         raise InstallError(f"Not everything could be removed ({type(error).__name__}).")

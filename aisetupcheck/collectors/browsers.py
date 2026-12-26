@@ -99,6 +99,11 @@ def add_extension(result, browser, profile, extension_id, folder, record=None):
     }))
 
 
+def _location(record):
+    value = record.get("location")
+    return value if isinstance(value, int) else None
+
+
 def collect_profile(result, browser, profile, folder):
     records = {}
     for filename in ("Preferences", "Secure Preferences"):
@@ -106,7 +111,7 @@ def collect_profile(result, browser, profile, folder):
         for key, value in as_dict(as_dict(data.get("extensions")).get("settings")).items():
             records.setdefault(key, {}).update(as_dict(value))
 
-    built_in = {k for k, v in records.items() if v.get("location") in _BUILT_IN}
+    built_in = {k for k, v in records.items() if _location(v) in _BUILT_IN}
     found = set()
     extensions = os.path.join(folder, "Extensions")
     for extension_id in safe.listdir(extensions, result):
@@ -123,7 +128,7 @@ def collect_profile(result, browser, profile, folder):
 
     for extension_id, record in records.items():
         path = record.get("path")
-        if extension_id in found or record.get("location") not in _UNPACKED or not isinstance(path, str):
+        if extension_id in found or _location(record) not in _UNPACKED or not isinstance(path, str):
             continue
         if not os.path.isabs(path) or not safe.is_dir(path, result):
             result.skip(f"unpacked extension {result.scrubber.clean(extension_id)}", "its folder could not be opened", failed=True)
@@ -139,4 +144,7 @@ def collect(env, result):
         if not names:
             result.skip(root, "no browser profiles found")
         for name in names:
-            collect_profile(result, browser, name, os.path.join(root, name))
+            try:
+                collect_profile(result, browser, name, os.path.join(root, name))
+            except Exception as error:  # one odd profile must not hide the others
+                result.skip(os.path.join(root, name), f"check stopped early ({type(error).__name__})", failed=True)

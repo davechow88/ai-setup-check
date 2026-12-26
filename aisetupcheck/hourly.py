@@ -32,8 +32,12 @@ def last_run(env):
 
 def run(env, send=None):
     send = notify.send if send is None else send
+    folder = tracker.state_dir(env)
+    had_data = os.path.isdir(folder)
     try:
         result = scan(env)
+        if had_data and not os.path.isdir(folder):
+            return 0  # uninstalled while this run was reading
 
         def announce(found):
             # Returns the findings nobody was told about, to try again next hour.

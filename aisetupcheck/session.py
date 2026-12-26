@@ -61,6 +61,8 @@ def setup_actions(env):
         actions.append(("install", "Replace the installed copy"))
     if installed:
         actions.append(("uninstall", "Uninstall"))
+    elif os.path.isdir(tracker.state_dir(env)):
+        actions.append(("uninstall", "Remove saved data"))
     return actions
 
 

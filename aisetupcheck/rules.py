@@ -9,7 +9,7 @@ from . import commands
 from .model import HIGH, LOW, MEDIUM, Finding
 
 _HOME_TOKEN = re.compile(r"^(~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$\{USERPROFILE\}|\$env:USERPROFILE)(?=$|[\\/])", re.I)
-_HOME_VARIABLES = {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE"}
+_HOME_VARIABLES = {"HOME", "PWD", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE"}
 _VERSION = re.compile(r"^v?\d+\.\d+\.\d+([\-+.][0-9A-Za-z.\-+]{1,60})?$")
 _COMMIT = re.compile(r"[@#][0-9a-f]{40}($|#)")
 _SHELLS = {"sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh"}
@@ -103,6 +103,8 @@ def rule_broad_access(item, env):
     args = data["args"]
     values = []
     for index, arg in enumerate(args):
+        if index and args[index - 1] in ("-w", "--workdir"):
+            continue  # a folder inside the container
         if index and args[index - 1] in ("-v", "--volume"):
             # "from:to": only the first part is on this computer.
             values.append(re.split(r"(?<!\A[A-Za-z]):", arg)[0])
@@ -111,8 +113,13 @@ def rule_broad_access(item, env):
     values += [v for k, v in data["env"].items() if k.upper() not in _HOME_VARIABLES]
     if data.get("cwd") and any(a in (".", "./", ".\\") for a in args):
         values.append(data["cwd"])
-    for words in command_lines(data["command"], args):
-        values += words[1:]
+    lines = command_lines(data["command"], args)
+    for words in lines:
+        if commands.program(words[0]) != "cd":
+            values += words[1:]
+    # The raw shell line would bring the "cd" folder back.
+    if any(commands.program(words[0]) == "cd" for words in lines):
+        values = [v for v in values if not re.match(r"\s*cd\s", str(v))]
     for value in values:
         for candidate in _paths_in(value, env):
             reach = broad_path(candidate, env)
@@ -131,15 +138,17 @@ def rule_broad_access(item, env):
 def command_lines(command, args, depth=0):
     """The simple commands behind 'cmd /c ...', 'bash -c "a && b"', 'env X=1 ...'."""
     words = [str(command)] + [str(a) for a in args]
-    if not args and re.match(r"(npx|uvx|bunx|npm|pnpm|yarn|uv|pipx|docker|podman|deno|bun|go)\s", words[0]):
-        words = words[0].split()  # the whole line written as the command
+    if re.match(r"(npx|pnpx|uvx|bunx|npm|pnpm|yarn|uv|pipx|docker|podman|deno|bun|go)\s", words[0]):
+        words = words[0].split() + words[1:]  # several words written as the command
     while words:
         name = commands.program(words[0])
         if name == "env":
             words = words[1:]
             while words and ("=" in words[0] or words[0].startswith("-")):
                 words = words[2:] if words[0] in ("-u", "--unset", "-C") else words[1:]
-        elif name in ("sudo", "nohup", "nice", "time", "xargs"):
+        elif re.match(r"^[A-Za-z_]\w{0,80}=", words[0]):
+            words = words[1:]
+        elif name in ("sudo", "nohup", "nice", "time", "xargs", "exec", "command", "corepack"):
             words = words[1:]
             while words and words[0].startswith("-"):
                 words = words[1:]
@@ -152,7 +161,10 @@ def command_lines(command, args, depth=0):
     if not words:
         return []
     if commands.program(words[0]) in _SHELLS and depth < 4:
-        flag = next((i for i, w in enumerate(words[1:], 1) if w.lower() in _SHELL_FLAGS), None)
+        flag = next((
+            i for i, w in enumerate(words[1:], 1)
+            if w.lower() in _SHELL_FLAGS or re.fullmatch(r"-[a-z]{0,6}c", w)
+        ), None)
         if flag is not None:
             rest = words[flag + 1:]
             tokens = commands.split(rest[0]) if len(rest) == 1 else rest
@@ -230,7 +242,7 @@ def _unpinned(words):
     elif name == "bun" and rest[:1] == ["x"]:
         name, rest = "bunx", rest[1:]
 
-    if name in ("npx", "bunx"):
+    if name in ("npx", "bunx", "pnpx"):
         flags, first = _launcher_args(rest, {"-p", "--package", "-c", "--call"})
         specs = [v for f, v in flags if f in ("-p", "--package")] or [first]
         return name if any(s and not _npm_pinned(s) for s in specs) else None
@@ -300,13 +312,15 @@ def rule_plain_secret(item, env):
 
 # Rule 4 ----------------------------------------------------------------------
 
-_IGNORED_HOSTS = re.compile(r"^(http|ws)://(host\.docker\.internal|www\.w3\.org|schemas\.[a-z0-9.\-]{1,80})([:/]|$)", re.I)
+_IGNORED_HOSTS = re.compile(r"^(http|ws)://host\.docker\.internal([:/]|$)", re.I)
+# Names of document formats, not servers. Only skipped in ordinary settings.
+_NAMESPACES = re.compile(r"^http://(www\.w3\.org|json-schema\.org|schemas\.(xmlsoap\.org|microsoft\.com|openxmlformats\.org))/", re.I)
 
 
-def _insecure(value):
+def _insecure(value, setting=False):
     return any(
         url.lower().startswith(("http://", "ws://")) and not commands.is_local_url(url)
-        and not _IGNORED_HOSTS.match(url)
+        and not _IGNORED_HOSTS.match(url) and not (setting and _NAMESPACES.match(url))
         for url in commands.urls(value)
     )
 
@@ -324,7 +338,7 @@ def rule_no_https(item, env):
     settings = [v for k, v in data.get("env", {}).items() if not re.fullmatch(r"(?i)(https?|no|all|ftp)_proxy", k)]
     if any(map(_insecure, direct)):
         severity, detail = HIGH, "Connects without HTTPS."
-    elif any(map(_insecure, settings)):
+    elif any(_insecure(v, True) for v in settings):
         severity, detail = MEDIUM, "A setting holds an address without HTTPS."
     else:
         return
@@ -341,6 +355,7 @@ def rule_no_https(item, env):
 _INTERPRETERS = re.compile(
     r"python[0-9.]{0,6}|py|node|bash|sh|zsh|fish|dash|pwsh|powershell|cmd|perl|ruby|php|deno|bun|tsx|ssh|sudo"
     r"|su|doas|eval|env|xargs|npx|uvx|bunx|pipx|osascript|wsl|iex|invoke-expression|find|timeout|nohup"
+    r"|exec|command|source|start-process|pnpx"
 )
 _RUNNERS = {
     ("uv", "run"), ("uv", "tool"), ("npm", "exec"), ("pnpm", "dlx"), ("pnpm", "exec"), ("yarn", "dlx"),
@@ -366,21 +381,31 @@ def broad_shell_rule(rule):
     spec = re.sub(r":\*{1,3}$", " *", spec)
     if "*" not in spec:
         return None
-    words = spec.split()
+    words = [w.strip("\"'") or w for w in spec.split()]
+    while len(words) > 1 and re.match(r"^[A-Za-z_]\w{0,80}=", words[0]):
+        words = words[1:]
     first = words[0]
     if first.startswith("*") or first == "&":
         return f"{tool}: any program"
     name = commands.program(first.rstrip("*"))
     second = words[1].rstrip("*") if len(words) > 1 else ""
     broad = False
-    if _INTERPRETERS.fullmatch(name):
+    if name in ("sudo", "doas", "su", "env"):
+        rest = words[1:]
+        while rest and (rest[0].startswith("-") or "=" in rest[0]):
+            rest = rest[2:] if rest[0] in ("-u", "-g", "--user") else rest[1:]
+        broad = not rest or rest[0].startswith("*") or bool(broad_shell_rule(f"{tool}({' '.join(rest)})"))
+    elif name == "ssh":
+        broad = len(words) <= 3 and words[-1].endswith("*") and (len(words) < 3 or words[2] == "*")
+    elif _INTERPRETERS.fullmatch(name):
         broad = (
             (len(words) == 1 and first.endswith("*"))
             or _wild_after_options(words, 1)
-            or name == "ssh"
+            or words[1:2] in (["-*"], ["--*"])
         )
     elif (name, second) in _RUNNERS:
-        broad = _wild_after_options(words, 2)
+        broad = _wild_after_options(words, 2) or bool(
+            words[2:] and broad_shell_rule(f"{tool}({' '.join(words[2:])})"))
     elif name in ("git", "docker", "npm", "pnpm", "yarn", "uv"):
         broad = len(words) > 1 and words[1].startswith("*")
     return f"{tool}: any '{name}' command" if broad else None
@@ -463,9 +488,16 @@ def _segments(line):
     lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.escape = ""
+    lexer.commenters = ""  # "#" only starts a comment at the start of a word
+    tokens = []
+    for token in lexer:
+        if token.startswith("#"):
+            break
+        tokens.append(token)
     current = []
-    for token in list(lexer) + [";"]:
-        if token and set(token) <= set(";&|()"):
+    for token in tokens + [";"]:
+        # "<(" and ">(" start another command.
+        if token and (set(token) <= set(";&|()<>") and ("(" in token or ")" in token or set(token) <= set(";&|"))):
             if current:
                 yield current
             current = []
@@ -499,6 +531,9 @@ def _shell(text, depth=0):
                 if head in _KEYWORDS or re.match(r"^[A-Za-z_]\w{0,80}=", words[0]):
                     words = words[1:]
                 elif head in _WRAPPERS:
+                    if head == "command" and words[1:2] and words[1] in ("-v", "-V"):
+                        words = []
+                        break
                     words = words[1:]
                     while words and (words[0].startswith("-") or words[0].isdigit()):
                         words = words[1:]

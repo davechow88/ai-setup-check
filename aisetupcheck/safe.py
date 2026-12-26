@@ -5,12 +5,29 @@ import os
 import stat
 
 MAX_BYTES = 50 * 1024 * 1024
+MAX_TEXT = 20_000  # one setting
+MAX_ENTRIES = 500  # one list of servers, arguments, variables
+
+
+def capped(entries, result, what, limit=MAX_ENTRIES):
+    """The first entries of a list; anything beyond is recorded as not checked."""
+    entries = list(entries)
+    if len(entries) > limit:
+        result.skip(what, "too many entries, the rest were not checked", failed=True)
+    return entries[:limit]
+
+
+def shortened(text, result, what, limit=MAX_TEXT):
+    text = str(text)
+    if len(text) > limit:
+        result.skip(what, "setting too long, the rest was not checked", failed=True)
+    return text[:limit]
 
 
 def is_network_path(path):
     """Opening a network share would make a network call."""
-    path = str(path)
-    return path.startswith("\\\\") or path.startswith("//")
+    path = str(path).replace("/", "\\")  # Windows treats both alike
+    return path.startswith("\\\\") or path.startswith("\\??\\")
 
 
 def kind(path, result):

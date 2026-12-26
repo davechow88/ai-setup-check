@@ -131,4 +131,5 @@ def test_install_buttons_only_in_packaged_program(window, monkeypatch):
     monkeypatch.setattr(session.install, "is_installed", lambda env: False)
     window.check()
     settle(window)
-    assert [b.cget("text") for b in window.setup_buttons] == ["Install (checks every hour)"]
+    # A check has been saved, so it can be removed even without installing.
+    assert [b.cget("text") for b in window.setup_buttons] == ["Install (checks every hour)", "Remove saved data"]

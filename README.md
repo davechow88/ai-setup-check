@@ -134,6 +134,8 @@ Project settings are read only for folders Claude Code already has on record.
 - What helper commands do (`apiKeyHelper`, `statusLine`, `headersHelper` and
   similar), which Claude Code runs by itself
 - Which programs Docker Compose starts
+- Anything past the size limits (very long settings, more than 500 servers or
+  arguments in one list); the report says when this happens
 - Claude Code's sandbox setting that allows sandboxed commands without asking
 - Whether a plugin, hook or server is switched off
 - Settings on network shares (opening them would make a network call)

@@ -1,7 +1,7 @@
 """Turn an MCP server entry into an Item with secrets removed."""
 
 from ..model import Item
-from ..safe import as_dict, want_dict, want_list
+from ..safe import capped, shortened, as_dict, want_dict, want_list
 from ..secrets import safe_setting_name
 
 
@@ -16,9 +16,13 @@ def add_server(result, source, location, name, config, key_location=""):
     if command is not None and not isinstance(command, str):
         result.skip(f"command of {where}", "unexpected format", failed=True)
     command_text = ""
-    raw_args = want_list(config.get("args"), result, f"args of {where}")
+    raw_args = [
+        shortened(a, result, f"args of {where}")
+        for a in capped(want_list(config.get("args"), result, f"args of {where}"), result, f"args of {where}")
+    ]
     args, arg_secrets = scrub.args(raw_args, command or "")
     if isinstance(command, str) and command:
+        command = shortened(command, result, f"command of {where}")
         command_text, found = scrub.text(command)
         if found:
             secret_settings.append("command")
@@ -26,7 +30,11 @@ def add_server(result, source, location, name, config, key_location=""):
 
     env, headers = {}, {}
     for block in ("env", "headers"):
-        for key, value in want_dict(config.get(block), result, f"{block} of {where}").items():
+        entries = want_dict(config.get(block), result, f"{block} of {where}").items()
+        for key, value in capped(entries, result, f"{block} of {where}"):
+            key = shortened(key, result, f"{block} of {where}", 200)
+            if isinstance(value, str):
+                value = shortened(value, result, f"{block} of {where}")
             safe, found = scrub.pair(key, value)
             if found:
                 secret_settings.append(f"{block}.{safe_setting_name(key)}")
@@ -34,7 +42,7 @@ def add_server(result, source, location, name, config, key_location=""):
 
     url = ""
     if isinstance(config.get("url"), str):
-        url, found = scrub.text(config["url"])
+        url, found = scrub.text(shortened(config["url"], result, f"url of {where}"))
         if found:
             secret_settings.append("url")
     elif config.get("url") is not None:
@@ -70,5 +78,5 @@ def add_servers(result, source, location, servers, key_location=""):
     if not isinstance(servers, dict):
         result.skip(location, "server list has an unexpected format", failed=True)
         return
-    for name, config in servers.items():
+    for name, config in capped(servers.items(), result, f"server list in {location}"):
         add_server(result, source, location, name, config, key_location)

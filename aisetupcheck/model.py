@@ -57,6 +57,7 @@ class ScanResult:
         self.fresh = set()  # ids of findings not reported by an earlier check
         self.first_check = False
         self._ids = {}
+        self._skipped = set()
         self.reading = ""  # which app is being read
         self.incomplete = set()  # apps where something could not be read
         self.failures = set()  # (app, what) for each failed read
@@ -74,5 +75,6 @@ class ScanResult:
             self.incomplete.add(self.reading)
             self.failures.add((self.reading, str(what)))
         entry = (str(what), reason)
-        if entry not in self.not_checked:
+        if entry not in self._skipped:
+            self._skipped.add(entry)
             self.not_checked.append(entry)
