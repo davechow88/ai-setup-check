@@ -90,7 +90,7 @@ def _paths_in(value, env, depth=0):
     if "://" in text:
         return
     yield text
-    separator = r"[,;]|(?<!\A[A-Za-z]):" if _is_windows(env) else r"[,;:]"
+    separator = r"[,;]|(?<!\A[A-Za-z])(?<![,;:][A-Za-z]):" if _is_windows(env) else r"[,;:]"
     pieces = [p for p in re.split(separator, text) if p]
     if len(pieces) > 1:
         yield from pieces

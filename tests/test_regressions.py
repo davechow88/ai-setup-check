@@ -394,3 +394,9 @@ def test_compose_is_listed_as_not_checked(env):
 
 def test_rule4_address_without_scheme_on_port_80(env):
     assert 4 in numbers(env, {"command": "mcp", "args": ["--sse", "tools.example.com:80"]})
+
+
+@pytest.mark.parametrize("value", ["C:\\Temp,C:\\Users\\sam", "C:\\Temp;C:/Users/sam", "/tmp:C:/Users/sam", "/tmp,C:/Users/sam"])
+def test_rule1_windows_folder_lists(env, value):
+    env.platform, env.home = "windows", "C:\\Users\\sam"
+    assert 1 in numbers(env, {"command": "x", "env": {"ALLOWED_DIRS": value}})
