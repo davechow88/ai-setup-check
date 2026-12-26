@@ -4,6 +4,7 @@ Locations follow code.claude.com/docs (settings, mcp, hooks, permissions,
 plugins reference, claude directory).
 """
 
+import contextlib
 import glob
 import hashlib
 import json
@@ -15,7 +16,7 @@ import stat
 from .. import commands, safe
 from ..model import Item
 from ..safe import want_dict, want_list
-from ..secrets import safe_setting_name
+from ..secrets import digest, safe_setting_name
 from .servers import add_servers
 
 SOURCE = "claude_code"
@@ -70,20 +71,21 @@ class _Collector:
             if scrub.text(value)[1]:
                 secret_names.append(key)
             self.result.skip(f"{key} in {location}", "this command runs automatically and what it does is not checked")
-        stack = [data.get("pluginConfigs")]
+        stack = [("", data.get("pluginConfigs"))]
         for _ in range(2000):
             if not stack:
                 break
-            node = stack.pop()
+            key, node = stack.pop()
             if isinstance(node, dict):
-                for key, value in node.items():
-                    if isinstance(value, str):
-                        if scrub.pair(key, safe.shortened(value, self.result, f"pluginConfigs in {location}"))[1]:
-                            secret_names.append(f"pluginConfigs.{safe_setting_name(key)}")
-                    else:
-                        stack.append(value)
+                stack.extend(node.items())
             elif isinstance(node, list):
-                stack.extend(node[:100])
+                stack.extend((key, entry) for entry in safe.capped(node, self.result, f"pluginConfigs in {location}"))
+            elif isinstance(node, str):
+                value = safe.shortened(node, self.result, f"pluginConfigs in {location}")
+                if scrub.pair(key, value)[1]:
+                    secret_names.append(f"pluginConfigs.{safe_setting_name(key)}")
+        if stack:
+            self.result.too_large(f"pluginConfigs in {location}")
         if scope == "managed":
             add_servers(self.result, SOURCE, location, data.get("managedMcpServers"))
         if secret_names:
@@ -144,8 +146,8 @@ class _Collector:
                         data["command"] = command
                         if found:
                             data["secret_settings"].append("hook command")
-                        data["scripts"], data["unread_script"], data["incomplete"] = self.scripts(
-                            words, project, plugin_root)
+                        data["scripts"], data["unread_script"], stamps = self.scripts(
+                            [str(handler.get("command", ""))] + [str(a) for a in args], project, plugin_root)
                     elif kind == "http":
                         headers = want_dict(handler.get("headers"), self.result, what)
                         data["headers"] = {scrub.local(k): scrub.pair(k, v)[0] for k, v in headers.items()}
@@ -155,18 +157,19 @@ class _Collector:
                         for key, value in headers.items():
                             if scrub.pair(key, value)[1]:
                                 data["secret_settings"].append(f"headers.{safe_setting_name(key)}")
+                    data["digest"] = digest([matcher, handler, stamps if kind == "command" else []], scrub)
                     identity = data.get("command") or data.get("url") or data["settings"]
-                    digest = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16]
-                    key = "|".join(("hook", str(key_location or location), str(event), str(matcher), digest))
+                    same = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16]
+                    key = "|".join(("hook", str(key_location or location), str(event), str(matcher), same))
                     self.result.add(Item("hook", SOURCE, str(location), name, data, scrub.local(key)))
 
     def scripts(self, words, project, plugin_root):
         """Read local script files named in a hook command, as text only.
 
-        Returns (texts, was any script unread, did a read fail just now).
+        Returns (texts, was any script unread, a fingerprint of each script).
         """
         tokens = commands.split(words[0]) + words[1:]
-        texts, unread, failed = [], False, False
+        texts, unread, stamps = [], False, []
         for token in tokens:
             if "://" in token or len(token) > 1000 or not _SCRIPT.search(token):
                 continue
@@ -181,25 +184,23 @@ class _Collector:
             if not os.path.isabs(path):
                 path = os.path.join(project, path) if project else ""
             if path not in self.script_cache:
-                text, locked = None, False
+                text, stamp = None, "not found"
                 if path and self.script_budget > 0:
-                    before = len(self.result.not_checked)
-                    text = safe.read_text(path, self.result, _MAX_SCRIPT) if path else None
-                    # Only a passing problem counts: an oversized script is a change.
-                    locked = any("could not" in r for _, r in self.result.not_checked[before:])
+                    text, stamp = safe.read_script(path, self.result, _MAX_SCRIPT)
+                elif path:
+                    self.result.too_large(path, "too much script text, not read")
                 if text is not None:
                     self.script_budget -= len(text)
+                    stamp = digest(text, self.result.scrubber)
                     text = self.result.scrubber.local(text)
-                elif path and self.script_budget <= 0:
-                    self.result.skip(path, "too much script text, not read")
-                self.script_cache[path] = (text, locked)
-            text, locked = self.script_cache[path]
-            failed = failed or locked
+                self.script_cache[path] = (text, stamp)
+            text, stamp = self.script_cache[path]
+            stamps.append(stamp)
             if text is None:
                 unread = True
             else:
                 texts.append(text)
-        return texts, unread, failed
+        return texts, unread, stamps
 
     def frontmatter_hooks(self, folder):
         """Hooks in skill and agent headers are YAML, which is not parsed."""
@@ -209,7 +210,7 @@ class _Collector:
         paths = glob.glob(os.path.join(root, "agents", "**", "*.md"), recursive=True)
         paths += glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
         for path in sorted(paths):
-            text = safe.read_text(path, self.result, _MAX_SCRIPT)
+            text = safe.read_text(path, self.result)
             if text and text.startswith("---"):
                 header = text[3:].split("\n---", 1)[0]
                 if re.search(r"^hooks\s*:", header, re.M):
@@ -262,6 +263,7 @@ class _Collector:
         if self.env.claude_config_dir:
             paths.append(os.path.join(self.env.claude_config_dir, ".claude.json"))
         projects = {}
+        listing = ""
         for path in paths:
             if not safe.exists(path, self.result) or not self.first_visit(path):
                 continue
@@ -269,13 +271,21 @@ class _Collector:
             if data is None:
                 self.result.skip("Claude Code project folders", "the file that lists them could not be read")
                 continue
+            listing = path
             add_servers(self.result, SOURCE, path, data.get("mcpServers"))
             for folder, entry in want_dict(data.get("projects"), self.result, f"projects in {path}").items():
                 folder = str(folder)
                 servers = want_dict(entry, self.result, f"a project entry in {path}").get("mcpServers")
                 add_servers(self.result, SOURCE, f"{path} (project {folder})", servers or None)
                 projects[folder] = True
+        self.result.projects = (listing or paths[0], list(projects))
         return projects
+
+    def guarded(self, check, folder):
+        try:
+            check(folder)
+        except Exception as error:  # one bad file must not hide the others
+            self.result.skip(folder, f"check stopped early ({type(error).__name__})", failed=True)
 
     def project(self, folder):
         if safe.is_network_path(folder):
@@ -301,7 +311,7 @@ class _Collector:
             root = os.path.join(folder, name)
             manifest = os.path.join(root, ".claude-plugin", "plugin.json")
             if safe.is_dir(root, self.result) and safe.exists(manifest, self.result) and self.first_visit(root):
-                self.plugin(root)
+                self.guarded(self.plugin, root)
 
     # Plugins -----------------------------------------------------------------
 
@@ -363,9 +373,7 @@ class _Collector:
         manifest_path = os.path.join(root, ".claude-plugin", "plugin.json")
         manifest = safe.read_json(manifest_path, self.result) or {}
         name = scrub.local(manifest.get("name") or os.path.basename(root)).replace("\n", " ")
-        before = len(self.result.not_checked)
         data = {"version": scrub.local(manifest.get("version", "")), "files": self.folder_digest(root, name)}
-        data["incomplete"] = any("could not read" in r for _, r in self.result.not_checked[before:])
         self.result.add(Item("plugin", SOURCE, root, name, data, f"plugin|{name}"))
 
         for key, default in (("mcpServers", ".mcp.json"), ("hooks", os.path.join("hooks", "hooks.json"))):
@@ -413,13 +421,16 @@ class _Collector:
                     files += 1
                     total += info.st_size
                     if files > _MAX_FILES or total > safe.MAX_BYTES:
-                        self.result.skip(f"files of plugin {name}", "too many to watch all of them for changes")
+                        self.result.too_large(f"files of plugin {name}", "too many to watch all of them for changes")
                         return digest.hexdigest()
                     digest.update(os.path.relpath(path, root).encode("utf-8", "replace") + b"\0")
                     if stat.S_ISREG(info.st_mode):
                         with open(path, "rb") as handle:
                             digest.update(hashlib.sha256(handle.read(safe.MAX_BYTES)).digest())
                 except OSError as error:
+                    with contextlib.suppress(OSError):
+                        info = os.lstat(path)
+                        digest.update(f"unreadable {info.st_size} {info.st_mtime_ns}".encode())
                     self.result.skip(path, f"could not read ({type(error).__name__})")
         return digest.hexdigest()
 
@@ -432,6 +443,6 @@ def collect(env, result):
     collector.frontmatter_hooks(collector.config_dir)
     collector.skill_plugins(os.path.join(collector.config_dir, "skills"))
     for folder in collector.global_config():
-        collector.project(folder)
+        collector.guarded(collector.project, folder)
     for root in collector.plugin_roots():
-        collector.plugin(root)
+        collector.guarded(collector.plugin, root)

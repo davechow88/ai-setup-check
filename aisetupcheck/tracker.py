@@ -9,12 +9,13 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import time
 
 from . import rules
 from .model import MEDIUM, Finding
 
-VERSION = 1
+VERSION = 2
 _WATCHED = {"mcp_server": "server", "hook": "hook", "plugin": "plugin", "browser_extension": "extension"}
 
 
@@ -38,7 +39,6 @@ def fingerprint(item):
             "secret_settings": data.get("secret_settings"),
         }
 
-    data = {k: v for k, v in data.items() if k != "incomplete"}
     text = json.dumps(data, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
@@ -58,13 +58,20 @@ def load(folder, result):
     try:
         with open(path, encoding="utf-8") as handle:
             state = json.load(handle)
+        if isinstance(state.get("version"), int) and state["version"] < VERSION:
+            result.skip(
+                "Changes since the last check",
+                "the saved record is from an older version, so this check starts again")
+            return _empty(), True
         if state.get("version") != VERSION or not all(
             isinstance(state.get(k), dict) for k in ("items", "expected", "seen")
         ) or not all(isinstance(state.get(k, {}), dict) for k in ("pending", "seen_app")):
             raise ValueError
-        if not all(isinstance(v, list) for v in state.get("pending", {}).values()):
+        if not all(
+            isinstance(v, list) and all(isinstance(k, str) for k in v) for v in state.get("pending", {}).values()
+        ):
             raise ValueError
-        if not all(isinstance(v, dict) and "fp" in v for v in state["items"].values()):
+        if not all(isinstance(v, dict) and "fp" in v for k in ("items", "expected") for v in state[k].values()):
             raise ValueError
         return state, False
     except FileNotFoundError:
@@ -131,6 +138,16 @@ def _change_finding(item, flag):
     )
 
 
+def _path_of(what):
+    """The file or folder in "... in /path". The path itself may contain " in "."""
+    if os.path.isabs(what):
+        return what
+    for match in re.finditer(" in ", what):
+        if os.path.isabs(what[match.end():]):
+            return what[match.end():]
+    return what
+
+
 def _recovered(state, result, first):
     """Files and folders unreadable at the first check that can now be read.
 
@@ -138,7 +155,7 @@ def _recovered(state, result, first):
     """
     failing = {}
     for app, what in result.failures:
-        path = what.rsplit(" in ", 1)[-1]
+        path = _path_of(what)
         found = failing.setdefault(app, set())
         found.add(_key(path))
         if os.path.basename(path) == "installed_plugins.json":
@@ -153,6 +170,10 @@ def _recovered(state, result, first):
         if still:
             pending[app] = sorted(still)
     state["pending"] = pending
+    # The list of projects was unreadable: its projects were there too.
+    if result.projects and _key(result.projects[0]) in recovered:
+        home = os.path.dirname(result.projects[0])
+        recovered |= {_key(os.path.normpath(p)) for p in result.projects[1] if os.path.normpath(p) != home}
     return recovered
 
 
@@ -177,11 +198,6 @@ def compare(state, result, first):
         key, mark = _key(item.id), fingerprint(item)
         present.add(key)
         old = items.get(key)
-        partial = bool(item.data.get("incomplete"))
-        if old is not None and partial:
-            mark, partial = old["fp"], old.get("partial", False)  # could not be read just now
-        elif old is not None and old.get("partial"):
-            old = {**old, "fp": mark}  # first complete reading
         prints[item.id] = mark
         if old is None:
             quiet = first or _was_there(item, recovered)
@@ -191,8 +207,6 @@ def compare(state, result, first):
         else:
             flag = old.get("flag")
         items[key] = {"fp": mark, "flag": flag, "app": _APP[item.source]}
-        if partial:
-            items[key]["partial"] = True
         if flag:
             result.findings.append(_change_finding(item, flag))
 
@@ -204,7 +218,7 @@ def compare(state, result, first):
 
     shown, hidden = [], []
     for finding in result.findings:
-        mark = prints[finding.item_id]
+        mark = prints.get(finding.item_id) or _key(finding.item_id)
         # Tied to what the person saw: it stops matching if the item changes.
         finding.reference = _key(f"{finding.id}|{mark}")[:8]
         approved = state["expected"].get(finding.id)
@@ -237,6 +251,8 @@ def check(env, result, announce=None):
                 state["summary_owed"] = bool(result.fresh)
             elif state.get("summary_owed"):
                 result.first_check = True
+        else:
+            state["summary_owed"] = False  # the person is looking at it now
         apps = {item.id: _APP[item.source] for item in result.items}
         seen, seen_app = {}, {}
         # What was announced before stays announced while its app cannot be read.
@@ -244,7 +260,9 @@ def check(env, result, announce=None):
             app = state.get("seen_app", {}).get(key)
             if app in result.incomplete:
                 seen[key], seen_app[key] = mark, app
-        reported = {f.id: (prints[f.item_id], apps[f.item_id]) for f in result.findings}
+        reported = {
+            f.id: (prints.get(f.item_id) or _key(f.item_id), apps.get(f.item_id, "")) for f in result.findings
+        }
         for key, (mark, app) in reported.items():
             if not announce or key not in result.fresh:
                 seen[key], seen_app[key] = mark, app
@@ -255,6 +273,8 @@ def check(env, result, announce=None):
     delivered = result.fresh - set(announce(result))
     if not delivered:
         return
+    if not os.path.isdir(folder):
+        return  # uninstalled while notifications were being sent
     with locked(folder):
         state, _ = load(folder, result)
         state["summary_owed"] = False
@@ -274,7 +294,7 @@ def set_expected(env, result, reference, expected=True):
         prints = compare(state, result, first)
         pool = result.findings if expected else result.expected
         finding = next((f for f in pool if f.reference == reference), None)
-        if finding is None:
+        if finding is None or finding.rule == 9:  # cannot be checked, so cannot be approved
             return None
         key = _key(finding.item_id)
         if expected:

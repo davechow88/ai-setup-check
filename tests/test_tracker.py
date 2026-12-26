@@ -163,7 +163,7 @@ def test_removed_then_added_again_is_new(env):
     assert len(rule8(check(env))) == 1
 
 
-@pytest.mark.parametrize("content", ["{", "[]", '{"version": 1, "items": {"a": 1}, "expected": {}, "seen": {}}'])
+@pytest.mark.parametrize("content", ["{", "[]", '{"version": 2, "items": {"a": 1}, "expected": {}, "seen": {}}'])
 def test_damaged_record_is_reported(env, content):
     desktop(env, a=CLEAN)
     write(Path(tracker.state_dir(env)) / "state.json", content)

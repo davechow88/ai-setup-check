@@ -182,7 +182,8 @@ class Window:
         self._label(card, "What to do: " + finding["action"])
         self._label(card, "Where: " + finding["location"], foreground=_COLOURS["low"])
         reference = finding["reference"]
-        self._button(card, "Mark as expected", lambda: self.mark(reference, True))
+        if finding["rule"] != 9:
+            self._button(card, "Mark as expected", lambda: self.mark(reference, True))
 
     def render(self):
         for child in self.body.winfo_children():

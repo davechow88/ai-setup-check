@@ -120,6 +120,7 @@ Project settings are read only for folders Claude Code already has on record.
 | 6 | Medium | A hook that may contact the internet |
 | 7 | Medium, Low if optional | A browser extension with access to all websites, or control of the browser |
 | 8 | Medium | A server, hook, plugin or extension that is new or changed |
+| 9 | Medium | Something too large to check completely. It cannot be marked as expected |
 
 ## Not checked
 
@@ -134,8 +135,7 @@ Project settings are read only for folders Claude Code already has on record.
 - What helper commands do (`apiKeyHelper`, `statusLine`, `headersHelper` and
   similar), which Claude Code runs by itself
 - Which programs Docker Compose starts
-- Anything past the size limits (very long settings, more than 500 servers or
-  arguments in one list); the report says when this happens
+- Anything past the size limits; this is reported as a finding (rule 9)
 - Claude Code's sandbox setting that allows sandboxed commands without asking
 - Whether a plugin, hook or server is switched off
 - Settings on network shares (opening them would make a network call)
@@ -151,7 +151,8 @@ as proof that a file holds no secrets, and check a report before sending it to
 anyone.
 
 The rules read settings and script text. They catch common cases, not every way
-of writing a command.
+of writing a command. When in doubt they say so, which means some harmless
+items are reported: a hook that only mentions `curl`, for example.
 
 A mapped network drive or mounted network volume looks like a local folder, so
 reading a project there does use the network.

@@ -2,7 +2,7 @@
 
 from ..model import Item
 from ..safe import capped, shortened, as_dict, want_dict, want_list
-from ..secrets import safe_setting_name
+from ..secrets import digest, safe_setting_name
 
 
 def add_server(result, source, location, name, config, key_location=""):
@@ -58,6 +58,7 @@ def add_server(result, source, location, name, config, key_location=""):
         result.skip(f"headersHelper of {where}", "this command runs automatically and what it does is not checked")
 
     name = scrub.local(name)
+    whole = digest(config, scrub)  # before anything was cut or hidden
     key = "|".join(("mcp_server", source, str(key_location or location), name))
     result.add(Item("mcp_server", source, str(location), name, key=key, data={
         "type": scrub.local(config.get("type") or ""),
@@ -69,6 +70,7 @@ def add_server(result, source, location, name, config, key_location=""):
         "env": env,
         "url": url,
         "secret_settings": secret_settings,
+        "digest": whole,
     }))
 
 

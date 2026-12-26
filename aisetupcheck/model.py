@@ -61,6 +61,8 @@ class ScanResult:
         self.reading = ""  # which app is being read
         self.incomplete = set()  # apps where something could not be read
         self.failures = set()  # (app, what) for each failed read
+        self.oversize = set()  # things too large to check completely
+        self.projects = None  # (file listing the projects, project folders)
 
     def add(self, item):
         seen = self._ids.get(item.id, 0) + 1
@@ -68,6 +70,11 @@ class ScanResult:
         if seen > 1:
             item.key = f"{item.id}#{seen}"
         self.items.append(item)
+
+    def too_large(self, what, reason="too large to check completely"):
+        """Unlike other gaps this is also a finding: anyone can pad a setting."""
+        self.oversize.add(str(what))
+        self.skip(what, reason, failed=True)
 
     def skip(self, what, reason, failed=False):
         """Record something not checked. failed means a read went wrong this time."""

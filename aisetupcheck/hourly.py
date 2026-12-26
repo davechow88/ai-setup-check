@@ -48,6 +48,8 @@ def run(env, send=None):
             return missed
 
         tracker.check(env, result, announce)
+        if not os.path.isdir(folder):
+            return 0  # uninstalled while notifications were being sent
     except tracker.Busy:
         with contextlib.suppress(OSError):
             record(env, "another check was running")

@@ -14,6 +14,7 @@ _VERSION = re.compile(r"^v?\d+\.\d+\.\d+([\-+.][0-9A-Za-z.\-+]{1,60})?$")
 _COMMIT = re.compile(r"[@#][0-9a-f]{40}($|#)")
 _SHELLS = {"sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh"}
 _SHELL_FLAGS = ("-c", "-lc", "-ic", "-lic", "/c", "/k", "-command")
+_LAUNCHERS = {"npx", "pnpx", "bunx", "uvx", "uv", "pipx", "npm", "pnpm", "yarn", "bun", "deno", "go", "docker", "podman"}
 _FLOATING_TAGS = {"latest", "main", "master", "stable", "edge", "nightly", "dev"}
 _DOCKER_VALUE_FLAGS = {
     "-e", "--env", "--env-file", "-v", "--volume", "--mount", "-p", "--publish", "--name", "--network",
@@ -113,13 +114,12 @@ def rule_broad_access(item, env):
     values += [v for k, v in data["env"].items() if k.upper() not in _HOME_VARIABLES]
     if data.get("cwd") and any(a in (".", "./", ".\\") for a in args):
         values.append(data["cwd"])
-    lines = command_lines(data["command"], args)
-    for words in lines:
-        if commands.program(words[0]) != "cd":
-            values += words[1:]
-    # The raw shell line would bring the "cd" folder back.
-    if any(commands.program(words[0]) == "cd" for words in lines):
-        values = [v for v in values if not re.match(r"\s*cd\s", str(v))]
+    if commands.program(data["command"]) in _SHELLS:
+        for name, value in re.findall(r"(?:^|[\s;&|])([A-Za-z_]\w{0,80})=([^\s;&|]{1,1000})", " ".join(args)[:20_000]):
+            if name.upper() not in _HOME_VARIABLES:
+                values.append(value)
+    for words in command_lines(data["command"], args):
+        values += [w for i, w in enumerate(words) if i and words[i - 1] not in ("-w", "--workdir")]
     for value in values:
         for candidate in _paths_in(value, env):
             reach = broad_path(candidate, env)
@@ -148,9 +148,9 @@ def command_lines(command, args, depth=0):
                 words = words[2:] if words[0] in ("-u", "--unset", "-C") else words[1:]
         elif re.match(r"^[A-Za-z_]\w{0,80}=", words[0]):
             words = words[1:]
-        elif name in ("sudo", "nohup", "nice", "time", "xargs", "exec", "command", "corepack"):
+        elif name in ("sudo", "nohup", "nice", "time", "timeout", "xargs", "exec", "command", "corepack"):
             words = words[1:]
-            while words and words[0].startswith("-"):
+            while words and (words[0].startswith("-") or re.fullmatch(r"\d+[smhd]?", words[0])):
                 words = words[1:]
         elif name in ("op", "fnm", "mise", "volta") and len(words) > 2 and words[1] in ("run", "exec"):
             words = words[words.index("--") + 1:] if "--" in words else words[2:]
@@ -277,7 +277,13 @@ def unpinned_download(command, args):
         or re.search(r"<\(\s{0,5}(curl|wget)\b|\b(iex|Invoke-Expression)\b\s{0,5}\(?\s{0,5}\(?(irm|iwr|Invoke-WebRequest|Invoke-RestMethod|New-Object)\b", joined, re.I)
     ):
         return "a downloaded script"
-    for words in command_lines(command, args):
+    lines = command_lines(command, args)
+    if commands.program(str(command)) in _SHELLS:
+        # Subshells, "then", several lines: look at each launcher where it stands.
+        for part in re.split(r"[;&|()\n\r]+", " ".join(map(str, args))[:20_000]):
+            words = part.replace('"', " ").replace("'", " ").split()
+            lines += [words[i:] for i, w in enumerate(words[:200]) if commands.program(w) in _LAUNCHERS]
+    for words in lines:
         found = _unpinned(words)
         if found:
             return found
@@ -370,7 +376,7 @@ def _wild_after_options(words, start):
     return index < len(words) and words[index].startswith("*")
 
 
-def broad_shell_rule(rule):
+def broad_shell_rule(rule, depth=0):
     """Describe an allow rule that lets almost any command run, else None."""
     match = re.fullmatch(r"\s*(Bash|PowerShell)\s*(?:\((.*)\))?\s*", str(rule)[:2000], re.S)
     if not match:
@@ -385,18 +391,29 @@ def broad_shell_rule(rule):
     while len(words) > 1 and re.match(r"^[A-Za-z_]\w{0,80}=", words[0]):
         words = words[1:]
     first = words[0]
+    if depth > 4:
+        return f"{tool}: any program"
     if first.startswith("*") or first == "&":
         return f"{tool}: any program"
     name = commands.program(first.rstrip("*"))
+    if name in ("timeout", "nice", "nohup", "time"):
+        rest = words[1:]
+        while rest and (rest[0].startswith("-") and "*" not in rest[0] or re.fullmatch(r"\d+[smhd]?", rest[0])):
+            rest = rest[1:]
+        if rest and not rest[0].startswith("*") and broad_shell_rule(f"{tool}({' '.join(rest)})", depth + 1):
+            return f"{tool}: any '{name}' command"
     second = words[1].rstrip("*") if len(words) > 1 else ""
     broad = False
     if name in ("sudo", "doas", "su", "env"):
         rest = words[1:]
         while rest and (rest[0].startswith("-") or "=" in rest[0]):
             rest = rest[2:] if rest[0] in ("-u", "-g", "--user") else rest[1:]
-        broad = not rest or rest[0].startswith("*") or bool(broad_shell_rule(f"{tool}({' '.join(rest)})"))
+        broad = not rest or rest[0].startswith("*") or bool(broad_shell_rule(f"{tool}({' '.join(rest)})", depth + 1))
     elif name == "ssh":
-        broad = len(words) <= 3 and words[-1].endswith("*") and (len(words) < 3 or words[2] == "*")
+        rest = words[1:]
+        while rest and rest[0].startswith("-") and "*" not in rest[0]:
+            rest = rest[2:] if rest[0] in ("-i", "-p", "-o", "-l", "-F", "-J") else rest[1:]
+        broad = not rest or rest[0].startswith("*") or (len(rest) == 1 and rest[0].endswith("*")) or rest[1:] == ["*"]
     elif _INTERPRETERS.fullmatch(name):
         broad = (
             (len(words) == 1 and first.endswith("*"))
@@ -405,7 +422,7 @@ def broad_shell_rule(rule):
         )
     elif (name, second) in _RUNNERS:
         broad = _wild_after_options(words, 2) or bool(
-            words[2:] and broad_shell_rule(f"{tool}({' '.join(words[2:])})"))
+            words[2:] and broad_shell_rule(f"{tool}({' '.join(words[2:])})", depth + 1))
     elif name in ("git", "docker", "npm", "pnpm", "yarn", "uv"):
         broad = len(words) > 1 and words[1].startswith("*")
     return f"{tool}: any '{name}' command" if broad else None
@@ -447,20 +464,14 @@ def rule_permissions(item, env):
 
 # Rule 6 ----------------------------------------------------------------------
 
-_NET_PROGRAMS = {
-    "curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "start-bitstransfer", "nc", "ncat",
-    "scp", "sftp", "ssh", "ftp", "telnet", "npx", "uvx", "bunx", "http", "aws", "gcloud", "az", "gh",
-}
 _OFFLINE = {
     "echo", "printf", "cat", "grep", "egrep", "jq", "test", "[", "[[", "true", "false", "date", "basename",
     "dirname", "tr", "cut", "head", "tail", "wc", "mkdir", "touch", "rm", "cp", "mv", "ls", "pwd", "exit",
     "read", "sort", "uniq", "cd", "say", "afplay", ":", "return", "set", "shift", "local", "export",
 }
-_WRAPPERS = {"sudo", "env", "timeout", "nohup", "nice", "time", "xargs", "command", "builtin", "exec"}
-_KEYWORDS = {"if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!", "{", "}", "esac"}
 _NETWORK_TEXT = re.compile(
     r"(?<![\w\-.])(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|ncat|nc|scp|sftp|ssh"
-    r"|ftp|telnet|npx|uvx|bunx)(?![\w\-.=])"
+    r"|ftp|telnet|npx|uvx|bunx)(?!\.(?!exe\b)|[\w\-=])"
     r"|\bgit\s{1,5}(push|pull|fetch|clone)\b|\b(npm|pnpm|yarn|pip3?|uv)\s{1,5}(install|add|i)\b"
     r"|\b(aws|gcloud|az|gh)\s{1,5}[a-z]|Net\.WebClient|/dev/(tcp|udp)/"
     r"|\b(requests|httpx|aiohttp|urllib|smtplib|socket|ftplib|websockets?)\b|\bhttp\.client\b"
@@ -474,109 +485,27 @@ def _remote_url(text):
     return any(not commands.is_local_url(u) for u in commands.urls(text))
 
 
-def _without_comments(text):
-    return "\n".join(
-        line for line in text.splitlines()
-        if not line.lstrip().lower().startswith(("#", "//", "rem ", "::", "*", "/*"))
-    )
-
-
-def _segments(line):
-    """The words of each simple command on one line. Raises if it cannot be read."""
-    import shlex
-
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.escape = ""
-    lexer.commenters = ""  # "#" only starts a comment at the start of a word
-    tokens = []
-    for token in lexer:
-        if token.startswith("#"):
-            break
-        tokens.append(token)
-    current = []
-    for token in tokens + [";"]:
-        # "<(" and ">(" start another command.
-        if token and (set(token) <= set(";&|()<>") and ("(" in token or ")" in token or set(token) <= set(";&|"))):
-            if current:
-                yield current
-            current = []
-        else:
-            current.append(token)
-
-
-def _shell(text, depth=0):
-    """(clearly goes online, has parts that cannot be judged) for shell text."""
-    if depth > 3 or len(text) > 20_000:
-        return False, True
-    if re.search(r"/dev/(tcp|udp)/", text):
-        return True, False
-    online = False
-    unknown = bool(re.search(r"-(e|enc|encodedcommand)\s{1,3}[A-Za-z0-9+/=]{16}|base64\s{1,3}(-d|--decode)", text, re.I))
-    for match in re.finditer(r"\$\(([^()]{0,500})\)|`([^`]{0,500})`", text):
-        inner = _shell(match.group(1) or match.group(2) or "", depth + 1)
-        online, unknown = online or inner[0], unknown or inner[1]
-    text = re.sub(r"\$\([^()]{0,500}\)|`[^`]{0,500}`", "X", text)
-    unknown = unknown or "$(" in text or "`" in text
-    for line in text.splitlines():
-        try:
-            segments = list(_segments(line))
-        except ValueError:
-            unknown = True
-            online = online or bool(_NETWORK_TEXT.search(line))
-            continue
-        for words in segments:
-            while words:
-                head = commands.program(words[0])
-                if head in _KEYWORDS or re.match(r"^[A-Za-z_]\w{0,80}=", words[0]):
-                    words = words[1:]
-                elif head in _WRAPPERS:
-                    if head == "command" and words[1:2] and words[1] in ("-v", "-V"):
-                        words = []
-                        break
-                    words = words[1:]
-                    while words and (words[0].startswith("-") or words[0].isdigit()):
-                        words = words[1:]
-                else:
-                    break
-            if not words or commands.program(words[0]) in ("for", "case"):
-                continue
-            name, rest = commands.program(words[0]), words[1:]
-            if (
-                name in _NET_PROGRAMS
-                or (name == "git" and rest[:1] and rest[0] in ("push", "pull", "fetch", "clone"))
-                or (name in ("npm", "pnpm", "yarn", "pip", "pip3", "uv") and rest[:1] and rest[0] in ("install", "add", "i"))
-                or (name == "rsync" and any(":" in w for w in rest))
-            ):
-                online = True
-            elif name in _SHELLS:
-                flag = next((i for i, w in enumerate(rest) if w.lower() in _SHELL_FLAGS), None)
-                if flag is None or flag + 1 >= len(rest):
-                    unknown = True
-                else:
-                    inner = _shell(rest[flag + 1], depth + 1)
-                    online, unknown = online or inner[0], unknown or inner[1]
-            elif name not in _OFFLINE:
-                unknown = True
-                online = online or _remote_url(" ".join(rest))
-    return online, unknown
+# Anything that can run another command or send output somewhere.
+_NOT_SIMPLE = re.compile(r"[`()<>{}\\\n\r]|\$\(")
 
 
 def hook_contacts_internet(data):
-    """True or False, or None when it cannot be told from the text."""
+    """True or False, or None when in doubt."""
     if data.get("type") == "http":
         return not commands.is_local_url(data.get("url", ""))
     if data.get("type") != "command":
         return None  # prompt, agent and tool hooks can act in ways text does not show
-    online, unknown = _shell(data.get("command", ""))
-    for script in data.get("scripts", []):
-        code = _without_comments(script[:200_000])
-        online = online or bool(_NETWORK_TEXT.search(code)) or _remote_url(code)
-    if online:
+    command = data.get("command", "")
+    texts = [command[:200_000]] + [s[:200_000] for s in data.get("scripts", [])]
+    if any(_NETWORK_TEXT.search(t) or _remote_url(t) for t in texts):
         return True
-    # A script with nothing recognised in it may still go online some other way.
-    if unknown or data.get("scripts") or data.get("unread_script"):
+    if data.get("scripts") or data.get("unread_script") or len(command) > 20_000 or _NOT_SIMPLE.search(command):
         return None
+    # Offline only if every part starts with a program known to stay offline.
+    for part in re.split(r"[;&|]+", command):
+        words = part.split()
+        if words and words[0] not in _OFFLINE:
+            return None
     return False
 
 
@@ -658,4 +587,12 @@ def apply(result, env):
             result.skip(f"{label(item)} in {item.location}", "which programs Docker Compose starts is set in another file")
         if item.kind == "hook" and hook_contacts_internet(item.data) is None:
             result.skip(f"{item.name} in {item.location}", "could not tell whether this hook contacts the internet")
+    for what in sorted(result.oversize):
+        result.findings.append(Finding(
+            9, MEDIUM, "Settings too large to check", what,
+            "Part of this was not looked at, so it could hide anything.",
+            "Look at it yourself or ask your trainer. It cannot be marked as expected.",
+            "Too large to check completely.",
+            item_id=f"oversize|{what}",
+        ))
     sort(result.findings)
