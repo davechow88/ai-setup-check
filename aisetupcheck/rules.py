@@ -42,15 +42,16 @@ _ALL_SITES = re.compile(r"^(<all_urls>|(\*|https?|http\*)://\*(:\*)?/.*)$")
 
 def broad_path(value, env):
     """Return how broad a path is ('home folder', 'whole drive'), or None."""
-    path = ntpath if env.platform == "windows" else posixpath
+    windows = env.platform == "windows" or bool(re.match(r"[A-Za-z]:", env.home))
+    path = ntpath if windows else posixpath
     text = str(value).strip().strip("\"'")
     if text.startswith("-") and "=" in text:
         text = text.split("=", 1)[1]
     text = _HOME_TOKEN.sub(lambda _: env.home, text)
-    if env.platform == "windows" and re.fullmatch(r"(%SystemDrive%|[A-Za-z]:)[\\/]*", text, re.I):
+    if windows and re.fullmatch(r"(%SystemDrive%|[A-Za-z]:)[\\/]*", text, re.I):
         return "whole drive"
     # On Windows a path can be rooted without naming a drive.
-    if not (path.isabs(text) or (env.platform == "windows" and text.startswith(("/", "\\")))):
+    if not (path.isabs(text) or (windows and text.startswith(("/", "\\")))):
         return None
     norm = path.normpath(text).casefold().replace("\\", "/")
     home = path.normpath(env.home).casefold().replace("\\", "/")

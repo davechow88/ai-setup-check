@@ -20,7 +20,7 @@ class ScheduleError(Exception):
     pass
 
 
-def program(platform):
+def default_program(platform):
     """(program, arguments, working folder) that starts one hourly check."""
     if getattr(sys, "frozen", False):  # packaged program
         return sys.executable, ["hourly"], os.path.dirname(sys.executable)
@@ -97,8 +97,12 @@ def _schtasks():
     return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "schtasks.exe")
 
 
-def install(env, run=_run):
-    command, arguments, folder = program(env.platform)
+def _domain():
+    return f"gui/{getattr(os, 'getuid', lambda: 0)()}"  # no getuid on Windows
+
+
+def install(env, run=_run, program=None):
+    command, arguments, folder = program or default_program(env.platform)
     if env.platform == "windows":
         user = "\\".join(p for p in (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME")) if p)
         xml = task_xml(command, arguments, folder, user, datetime.datetime.now())
@@ -113,7 +117,7 @@ def install(env, run=_run):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as handle:
         handle.write(agent_plist(command, arguments, folder))
-    domain = f"gui/{os.getuid()}"
+    domain = _domain()
     run(["/bin/launchctl", "bootout", f"{domain}/{LABEL}"])  # fine if it was not loaded
     if run(["/bin/launchctl", "bootstrap", domain, path]) != 0:
         raise ScheduleError("macOS did not accept the hourly check.")
@@ -130,6 +134,6 @@ def remove(env, run=_run):
         if is_installed(env, run) and run([_schtasks(), "/Delete", "/TN", TASK_NAME, "/F"]) != 0:
             raise ScheduleError("Windows did not remove the scheduled task.")
         return
-    run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"])
+    run(["/bin/launchctl", "bootout", f"{_domain()}/{LABEL}"])
     if os.path.exists(agent_path(env)):
         os.remove(agent_path(env))

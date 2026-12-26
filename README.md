@@ -7,11 +7,27 @@ Windows or macOS computer and reports risks in plain English. It changes
 nothing in those apps, blocks nothing and is not antivirus. No scan results
 leave the computer, and it makes no network calls.
 
-**Status:** milestone 4 of 5: report window, command line, hourly check and
-notifications. Only tested with made-up
+**Status:** all five build milestones are written. Not yet run on a real
+person's Windows computer or Mac, and not security reviewed. Only tested with made-up
 files on Linux. Not yet run on a real Windows computer or Mac.
 
-## Run it
+## Install
+
+The programs are unsigned, so Windows and macOS will warn you. Only use this on
+test computers until a security review is done.
+
+1. Open the latest successful run under this repository's **Actions** tab and
+   download `AI-Setup-Check-Windows` or `AI-Setup-Check-macOS`.
+2. Windows: unzip and open `AI Setup Check.exe`. If SmartScreen appears, choose
+   **More info**, then **Run anyway**.
+3. macOS (Apple silicon): unzip twice and open `AI Setup Check`. If macOS blocks
+   it, allow it in **System Settings > Privacy & Security**.
+4. In the window, choose **Install (checks every hour)**.
+
+To remove it, open the program and choose **Uninstall**. That removes the hourly
+check, the saved record and the program. Delete the download yourself.
+
+## Run from source
 
 Needs Python 3.10 or newer. No other packages.
 

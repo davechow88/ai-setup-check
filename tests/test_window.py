@@ -123,3 +123,12 @@ def test_checklist_button_scrolls_to_the_questions(window):
     window.to_questions.invoke()
     window.root.update()
     assert window.canvas.yview()[0] > 0.5
+
+
+def test_install_buttons_only_in_packaged_program(window, monkeypatch):
+    assert not window.setup_buttons
+    monkeypatch.setattr(session.install, "packaged", lambda: True)
+    monkeypatch.setattr(session.install, "is_installed", lambda env: False)
+    window.check()
+    settle(window)
+    assert [b.cget("text") for b in window.setup_buttons] == ["Install (checks every hour)"]

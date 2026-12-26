@@ -3,7 +3,7 @@
 import sys
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from . import session
 
@@ -41,6 +41,9 @@ class Window:
         self.questions = None
         self.message = ttk.Label(top, wraplength=_WIDTH)
         self.message.pack(anchor="w")
+        self.setup = ttk.Frame(top)
+        self.setup.pack(anchor="w")
+        self.setup_buttons = []
 
         holder = ttk.Frame(root)
         holder.pack(fill="both", expand=True)
@@ -73,7 +76,7 @@ class Window:
         if self.busy:
             return
         self.busy = True
-        for button in [self.again, *self.buttons]:
+        for button in [self.again, *self.setup_buttons, *self.buttons]:
             button.state(["disabled"])
         box = {}
 
@@ -91,7 +94,7 @@ class Window:
                 self.root.after(50, wait)
                 return
             self.busy = False
-            for button in [self.again, *self.buttons]:
+            for button in [self.again, *self.setup_buttons, *self.buttons]:
                 if button.winfo_exists():
                     button.state(["!disabled"])
             done(box.get("value"), box.get("error"))
@@ -111,6 +114,7 @@ class Window:
                 return
             self.data = data
             self.render()
+            self.render_setup(data["setup"])
 
         self._background(lambda: session.run_check(self.env), done)
 
@@ -119,6 +123,34 @@ class Window:
             self.check(session.problem(error) if error else note)
 
         self._background(lambda: session.set_expected(self.env, reference, expected), done)
+
+    # Install and uninstall ---------------------------------------------------
+
+    def render_setup(self, actions):
+        for child in self.setup.winfo_children():
+            child.destroy()
+        self.setup_buttons = []
+        for action, text in actions:
+            button = ttk.Button(self.setup, text=text, command=lambda a=action: self.set_up(a))
+            button.pack(side="left", padx=(0, 8))
+            self.setup_buttons.append(button)
+
+    def set_up(self, action):
+        if action == "uninstall" and not messagebox.askyesno(
+            "Uninstall", "Remove the hourly check, the saved record and the program?"
+        ):
+            return
+
+        def done(_, error):
+            if error:
+                messagebox.showerror("AI Setup Check", session.problem(error))
+            elif action == "uninstall":
+                messagebox.showinfo("AI Setup Check", "AI Setup Check has been removed.")
+                self.root.destroy()  # a later check would save data again
+                return
+            self.check("" if error else "Installed. It now checks every hour.")
+
+        self._background(lambda: session.set_up(self.env, action), done)
 
     # Layout ------------------------------------------------------------------
 

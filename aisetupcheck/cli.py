@@ -1,12 +1,14 @@
 import argparse
 import sys
 
-from . import __version__, hourly, report, schedule, tracker
+from . import __version__, hourly, install, report, schedule, tracker
 from .env import Env
 from .scan import scan
 
 
 def _print(text):
+    if sys.stdout is None:  # a packaged window program has no console
+        return
     # A Windows console may not be able to show every character.
     encoding = sys.stdout.encoding or "utf-8"
     sys.stdout.write(text.encode(encoding, "replace").decode(encoding))
@@ -16,7 +18,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="aisetupcheck", description="Read-only check of AI app settings.")
     parser.add_argument(
         "command", nargs="?",
-        choices=["window", "scan", "expected", "unexpected", "schedule", "unschedule", "hourly"],
+        choices=[
+            "window", "scan", "expected", "unexpected", "schedule", "unschedule", "hourly", "install", "uninstall",
+        ],
         help="default: open the window",
     )
     parser.add_argument("reference", nargs="?", help="the reference shown next to a finding")
@@ -38,6 +42,16 @@ def main(argv=None):
         return 0
     if command == "hourly":
         return hourly.run(env)
+    if command in ("install", "uninstall"):
+        if not install.packaged():
+            _print("Only the packaged program can be installed. From source, use 'schedule'.\n")
+            return 1
+        try:
+            (install.install if command == "install" else install.uninstall)(env)
+        except install.InstallError as error:
+            _print(f"{error}\n")
+            return 1
+        return 0
     if command in ("schedule", "unschedule"):
         try:
             (schedule.install if command == "schedule" else schedule.remove)(env)

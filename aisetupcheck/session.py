@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from . import hourly, report, tracker
+from . import hourly, install, report, tracker
 from .scan import scan
 
 ANSWERS = ("yes", "no")
@@ -49,6 +49,25 @@ def automatic_status(env):
     return f"Last automatic check: {when}."
 
 
+def setup_actions(env):
+    """Which install buttons the window shows, as (action, label)."""
+    if not install.packaged():
+        return []
+    installed = install.is_installed(env)
+    actions = []
+    if not installed:
+        actions.append(("install", "Install (checks every hour)"))
+    elif not install._inside(install.running_copy(env), install.program_path(env)):
+        actions.append(("install", "Replace the installed copy"))
+    if installed:
+        actions.append(("uninstall", "Uninstall"))
+    return actions
+
+
+def set_up(env, action):
+    (install.install if action == "install" else install.uninstall)(env)
+
+
 def run_check(env):
     """Scan, record it, and return what the window shows."""
     result = scan(env)
@@ -58,6 +77,7 @@ def run_check(env):
         result.skip("Changes since the last check", "the record could not be saved")
     data = report.as_data(result)
     data["automatic"] = automatic_status(env)
+    data["setup"] = setup_actions(env)
     return data
 
 
@@ -70,6 +90,8 @@ def set_expected(env, reference, expected):
 
 def problem(error):
     """Words for a person. Only the error type: messages can quote file contents."""
+    if isinstance(error, install.InstallError):
+        return str(error)  # our own words, never file contents
     if isinstance(error, tracker.Busy):
         return "Another check is running. Try again in a minute."
     return f"The check could not be completed ({type(error).__name__}). Do not treat this as safe."

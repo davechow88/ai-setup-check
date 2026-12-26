@@ -1,0 +1,56 @@
+name: test and build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pytest==9.2.0 pyinstaller==6.22.3
+      - run: python -m pytest -q
+
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: pyinstaller --noconfirm --windowed --onefile --paths . --name "AI Setup Check" packaging/entry.py
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --noconfirm --windowed --paths . --name "AI Setup Check" packaging/entry.py
+          ditto -c -k --keepParent "dist/AI Setup Check.app" "dist/AI-Setup-Check-macOS.zip"
+
+      - name: Install, run on schedule, uninstall (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/smoke_test.py "dist/AI Setup Check.exe"
+      - name: Install, run on schedule, uninstall (macOS)
+        if: runner.os == 'macOS'
+        run: python tools/smoke_test.py "dist/AI Setup Check.app/Contents/MacOS/AI Setup Check"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: AI-Setup-Check-${{ matrix.name }}
+          path: |
+            dist/AI Setup Check.exe
+            dist/AI-Setup-Check-macOS.zip
+          if-no-files-found: ignore

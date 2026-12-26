@@ -204,7 +204,7 @@ def test_refused_schedule_is_an_error(env):
 
 def test_scheduled_command_really_runs(tmp_path):
     env = build_risky(make_env(tmp_path, "macos"))
-    command, arguments, folder = schedule.program("macos")
+    command, arguments, folder = schedule.default_program("macos")
     assert arguments == ["-m", "aisetupcheck", "hourly"]
     code = (
         "from aisetupcheck import cli, hourly, notify; from aisetupcheck.env import Env;"
