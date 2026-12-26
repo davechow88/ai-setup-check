@@ -11,6 +11,9 @@ LIMITS = (
     ("Connectors and apps linked inside your online AI accounts", "answer the checklist instead"),
     ("ChatGPT, Copilot, Cursor and VS Code settings", "outside this version"),
     ("What a program actually does when it runs", "only its settings are read"),
+    ("Changes to the program a server starts, when its settings stay the same", "not noticed"),
+    ("A secret replaced by another secret", "not treated as a change"),
+    ("Claude Code's sandbox setting that allows sandboxed commands without asking", "not checked"),
 )
 
 

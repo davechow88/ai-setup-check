@@ -7,9 +7,9 @@ Windows or macOS computer and reports risks in plain English. It changes
 nothing in those apps, blocks nothing and is not antivirus. No scan results
 leave the computer, and it makes no network calls.
 
-**Status:** all five build milestones are written. Not yet run on a real
-person's Windows computer or Mac, and not security reviewed. Only tested with made-up
-files on Linux. Not yet run on a real Windows computer or Mac.
+**Status:** all five build milestones are written. Tested with made-up files,
+including on hosted Windows and macOS build machines. Not yet run on a real
+person's Windows computer or Mac, and not security reviewed.
 
 ## Install
 
@@ -60,12 +60,15 @@ python -m aisetupcheck schedule
 python -m aisetupcheck unschedule
 ```
 
+`unschedule` stops the hourly check and keeps the saved record.
+
 This uses Windows Task Scheduler or a macOS launch agent, as the signed-in
 person, with no administrator rights. It starts this copy of the program, so run
 `schedule` again if you move the folder.
 
 You get one notification for each new item that needs attention, even if it has
-several findings. If the very first check is an automatic one, you get a single
+several findings. A plugin's servers and hooks count as separate items, so one
+new plugin can give several notifications. If the very first check is an automatic one, you get a single
 summary. The window shows when the last automatic check ran.
 
 Not yet tried on real machines. On macOS, the automatic check may be refused
@@ -100,7 +103,7 @@ fingerprints, not your settings.
 | App | Read |
 |---|---|
 | Claude desktop | Local MCP servers in `claude_desktop_config.json` |
-| Claude Code | User, project, local and managed settings; MCP servers; hooks; plugins; permission rules |
+| Claude Code | User, project, local and managed settings; MCP servers; hooks; permission rules; installed, synced and skills-folder plugins |
 | Chrome and Edge | Each profile's extensions and their manifest permissions |
 
 Project settings are read only for folders Claude Code already has on record.
@@ -111,11 +114,11 @@ Project settings are read only for folders Claude Code already has on record.
 |---|---|---|
 | 1 | High | A local MCP server given the home folder, a drive root or a parent of the home folder |
 | 2 | Medium | A server started by a command that downloads code without an exact version |
-| 3 | High | A password or key written in plain text (only the setting's name is shown) |
+| 3 | High | A password or key written in plain text (the value is not shown) |
 | 4 | High | A server reached without HTTPS |
 | 5 | High | Permission prompts bypassed, or shell commands broadly allowed |
-| 6 | Medium | A hook that contacts the internet |
-| 7 | Medium, Low if optional | A browser extension with access to all websites |
+| 6 | Medium | A hook that may contact the internet |
+| 7 | Medium, Low if optional | A browser extension with access to all websites, or control of the browser |
 | 8 | Medium | A server, hook, plugin or extension that is new or changed |
 
 ## Not checked
@@ -126,7 +129,13 @@ Project settings are read only for folders Claude Code already has on record.
 - A Claude Code config folder set only in a terminal
 - Browsers started with a custom user data folder; beta and other browser versions
 - Hooks in skill and agent headers, and bundled or remote plugin definitions
-- Hooks whose behaviour cannot be told from their text
+- Hooks whose behaviour cannot be told from their text, including every prompt,
+  agent and tool hook, and most hooks that run a script
+- What helper commands do (`apiKeyHelper`, `statusLine`, `headersHelper` and
+  similar), which Claude Code runs by itself
+- Which programs Docker Compose starts
+- Claude Code's sandbox setting that allows sandboxed commands without asking
+- Whether a plugin, hook or server is switched off
 - Settings on network shares (opening them would make a network call)
 - Connectors and apps linked inside online AI accounts
 - ChatGPT, Copilot, Cursor and VS Code settings
@@ -135,7 +144,12 @@ Project settings are read only for folders Claude Code already has on record.
 - A secret replaced by another secret (this is not treated as a change)
 
 Secret detection uses known key formats and setting names. It can miss a secret
-stored under an unusual name or inside a web address path.
+stored under an unusual name or inside a web address path. Do not treat a report
+as proof that a file holds no secrets, and check a report before sending it to
+anyone.
+
+The rules read settings and script text. They catch common cases, not every way
+of writing a command.
 
 A mapped network drive or mounted network volume looks like a local folder, so
 reading a project there does use the network.

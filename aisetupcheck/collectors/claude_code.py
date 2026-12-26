@@ -14,13 +14,19 @@ import stat
 
 from .. import commands, safe
 from ..model import Item
-from ..safe import as_dict, as_list
+from ..safe import want_dict, want_list
+from ..secrets import safe_setting_name
 from .servers import add_servers
 
 SOURCE = "claude_code"
 _SCRIPT = re.compile(r"\.(sh|bash|zsh|py|js|mjs|cjs|ts|ps1|bat|cmd|rb|pl)$", re.I)
 _MAX_SCRIPT = 1024 * 1024
 _MAX_FILES = 3000
+# Settings whose value is a command that Claude Code runs by itself.
+_HELPERS = (
+    "apiKeyHelper", "otelHeadersHelper", "customHeadersHelper", "statusLine", "fileSuggestion",
+    "awsAuthRefresh", "awsCredentialExport",
+)
 
 
 class _Collector:
@@ -40,7 +46,7 @@ class _Collector:
     # Settings files ----------------------------------------------------------
 
     def settings_file(self, path, scope, project=None):
-        if not safe.exists(path) or not self.first_visit(path):
+        if not safe.exists(path, self.result) or not self.first_visit(path):
             return
         data = safe.read_json(path, self.result)
         if data is not None:
@@ -51,25 +57,36 @@ class _Collector:
         location = str(location)
 
         secret_names = []
-        for key, value in as_dict(data.get("env")).items():
+        for key, value in want_dict(data.get("env"), self.result, f"env in {location}").items():
             if scrub.pair(key, value)[1]:
-                secret_names.append(scrub.clean(f"env.{key}"))
+                secret_names.append(f"env.{safe_setting_name(key)}")
+        for key in _HELPERS:
+            value = data.get(key)
+            if isinstance(value, dict):
+                value = value.get("command")
+            if not value:
+                continue
+            if scrub.text(value)[1]:
+                secret_names.append(key)
+            self.result.skip(f"{key} in {location}", "this command runs automatically and what it does is not checked")
+        if scope == "managed":
+            add_servers(self.result, SOURCE, location, data.get("managedMcpServers"))
         if secret_names:
             self.result.add(Item("env", SOURCE, location, "Claude Code settings", {"secret_settings": secret_names}))
 
-        permissions = as_dict(data.get("permissions"))
+        permissions = want_dict(data.get("permissions"), self.result, f"permissions in {location}")
         if permissions:
             rules, rule_secrets = {}, []
             for key in ("allow", "deny", "ask"):
                 rules[key] = []
-                for rule in as_list(permissions.get(key)):
+                for rule in want_list(permissions.get(key), self.result, f"permissions.{key} in {location}"):
                     safe_rule, found = scrub.text(rule)
                     rules[key].append(safe_rule)
                     if found:
                         rule_secrets.append(f"permissions.{key}")
             self.result.add(Item("permissions", SOURCE, location, "Claude Code permissions", {
                 "scope": scope,
-                "default_mode": permissions.get("defaultMode"),
+                "default_mode": scrub.local(permissions.get("defaultMode") or ""),
                 "secret_settings": rule_secrets,
                 **rules,
             }))
@@ -81,50 +98,56 @@ class _Collector:
     def hooks(self, hooks, location, project=None, plugin_root=None, key_location=""):
         if hooks is None:
             return
-        if not isinstance(hooks, dict):
-            self.result.skip(location, "hooks have an unexpected format")
-            return
+        what = f"hooks in {location}"
         scrub = self.result.scrubber
-        for event, groups in hooks.items():
+        for event, groups in want_dict(hooks, self.result, what).items():
             number = 0
-            for group in as_list(groups):
-                for handler in as_list(as_dict(group).get("hooks")):
-                    handler = as_dict(handler)
+            for group in want_list(groups, self.result, what):
+                group = want_dict(group, self.result, what)
+                for handler in want_list(group.get("hooks"), self.result, what):
+                    handler = want_dict(handler, self.result, what)
                     number += 1
                     kind = handler.get("type")
-                    matcher = as_dict(group).get("matcher") or "*"
-                    name = scrub.clean(f"{event} hook {number} ({matcher})")
+                    if not isinstance(kind, str):
+                        self.result.skip(what, "unexpected format", failed=True)
+                        continue
+                    matcher = group.get("matcher") or "*"
+                    name = scrub.local(f"{event} hook {number} ({matcher})").replace("\n", " ")
                     # What the hook does, apart from the script files it names.
                     other = {k: v for k, v in handler.items() if k not in ("command", "args", "url", "headers")}
-                    data = {"type": kind, "secret_settings": [], "settings": scrub.text(json.dumps(other, sort_keys=True))[0]}
+                    data = {"type": kind, "secret_settings": [], "settings": scrub.local(json.dumps(other, sort_keys=True))}
                     if kind == "command":
-                        words = [str(handler.get("command", ""))] + [str(a) for a in as_list(handler.get("args"))]
+                        args = want_list(handler.get("args"), self.result, what)
+                        words = [str(handler.get("command", ""))] + [str(a) for a in args]
                         command, found = scrub.text(" ".join(words))
                         data["command"] = command
                         if found:
                             data["secret_settings"].append("hook command")
-                        data["scripts"], data["unread_script"] = self.scripts(words, project, plugin_root)
+                        data["scripts"], data["unread_script"], data["incomplete"] = self.scripts(
+                            words, project, plugin_root)
                     elif kind == "http":
-                        data["headers"] = {
-                            str(k): scrub.pair(k, v)[0] for k, v in as_dict(handler.get("headers")).items()
-                        }
+                        headers = want_dict(handler.get("headers"), self.result, what)
+                        data["headers"] = {scrub.local(k): scrub.pair(k, v)[0] for k, v in headers.items()}
                         data["url"], found = scrub.text(handler.get("url", ""))
                         if found:
                             data["secret_settings"].append("hook url")
-                        for key, value in as_dict(handler.get("headers")).items():
+                        for key, value in headers.items():
                             if scrub.pair(key, value)[1]:
-                                data["secret_settings"].append(scrub.clean(f"headers.{key}"))
+                                data["secret_settings"].append(f"headers.{safe_setting_name(key)}")
                     identity = data.get("command") or data.get("url") or data["settings"]
-                    digest = hashlib.sha256(scrub.clean(identity).encode("utf-8", "replace")).hexdigest()[:16]
+                    digest = hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:16]
                     key = "|".join(("hook", str(key_location or location), str(event), str(matcher), digest))
-                    self.result.add(Item("hook", SOURCE, str(location), name, data, scrub.clean(key)))
+                    self.result.add(Item("hook", SOURCE, str(location), name, data, scrub.local(key)))
 
     def scripts(self, words, project, plugin_root):
-        """Read local script files named in a hook command, as text only."""
-        tokens = commands.split(words[0]) + words[1:] if len(words) > 1 else commands.split(words[0])
-        texts, unread = [], False
+        """Read local script files named in a hook command, as text only.
+
+        Returns (texts, was any script unread, did a read fail just now).
+        """
+        tokens = commands.split(words[0]) + words[1:]
+        texts, unread, failed = [], False, False
         for token in tokens:
-            if "://" in token or not _SCRIPT.search(token):
+            if "://" in token or len(token) > 1000 or not _SCRIPT.search(token):
                 continue
             path = token
             for names, value in ((("CLAUDE_PROJECT_DIR",), project), (("CLAUDE_PLUGIN_ROOT",), plugin_root), (("HOME", "USERPROFILE"), self.env.home)):
@@ -136,16 +159,18 @@ class _Collector:
                 path = self.env.home + path[1:]
             if not os.path.isabs(path):
                 path = os.path.join(project, path) if project else ""
+            before = len(self.result.failures)
             text = safe.read_text(path, self.result, _MAX_SCRIPT) if path else None
+            failed = failed or len(self.result.failures) > before
             if text is None:
                 unread = True
             else:
-                texts.append(self.result.scrubber.text(text)[0])
-        return texts, unread
+                texts.append(self.result.scrubber.local(text))
+        return texts, unread, failed
 
     def frontmatter_hooks(self, folder):
         """Hooks in skill and agent headers are YAML, which is not parsed."""
-        if not safe.is_dir(folder):
+        if not safe.is_dir(folder, self.result):
             return
         root = glob.escape(folder)
         paths = glob.glob(os.path.join(root, "agents", "**", "*.md"), recursive=True)
@@ -184,7 +209,7 @@ class _Collector:
             self.plist(os.path.join(env.plist_dir, "com.anthropic.claudecode.plist"))
 
     def plist(self, path):
-        if not safe.exists(path):
+        if not safe.exists(path, self.result):
             return
         try:
             if os.path.getsize(path) > _MAX_SCRIPT:
@@ -205,69 +230,98 @@ class _Collector:
             paths.append(os.path.join(self.env.claude_config_dir, ".claude.json"))
         projects = {}
         for path in paths:
-            if not safe.exists(path) or not self.first_visit(path):
+            if not safe.exists(path, self.result) or not self.first_visit(path):
                 continue
             data = safe.read_json(path, self.result)
             if data is None:
                 self.result.skip("Claude Code project folders", "the file that lists them could not be read")
                 continue
             add_servers(self.result, SOURCE, path, data.get("mcpServers"))
-            for folder, entry in as_dict(data.get("projects")).items():
+            for folder, entry in want_dict(data.get("projects"), self.result, f"projects in {path}").items():
                 folder = str(folder)
-                servers = as_dict(entry).get("mcpServers")
+                servers = want_dict(entry, self.result, f"a project entry in {path}").get("mcpServers")
                 add_servers(self.result, SOURCE, f"{path} (project {folder})", servers or None)
                 projects[folder] = True
         return projects
 
     def project(self, folder):
         if safe.is_network_path(folder):
-            self.result.skip(folder, "network location, not opened")
+            self.result.skip(folder, "network location, not opened", failed=True)
             return
-        if not os.path.isabs(folder) or not safe.is_dir(folder):
+        if not os.path.isabs(folder) or not safe.is_dir(folder, self.result):
             self.result.skip(folder, "project folder on record was not found")
             return
         claude = os.path.join(folder, ".claude")
         self.settings_file(os.path.join(claude, "settings.json"), "project", folder)
         self.settings_file(os.path.join(claude, "settings.local.json"), "project-local", folder)
         path = os.path.join(folder, ".mcp.json")
-        if safe.exists(path) and self.first_visit(path):
+        if safe.exists(path, self.result) and self.first_visit(path):
             data = safe.read_json(path, self.result)
             if data is not None:
                 add_servers(self.result, SOURCE, path, data.get("mcpServers"))
         self.frontmatter_hooks(claude)
+        self.skill_plugins(os.path.join(claude, "skills"))
+
+    def skill_plugins(self, folder):
+        """A skills folder with a plugin manifest is loaded as a plugin."""
+        for name in safe.listdir(folder, self.result):
+            root = os.path.join(folder, name)
+            manifest = os.path.join(root, ".claude-plugin", "plugin.json")
+            if safe.is_dir(root, self.result) and safe.exists(manifest, self.result) and self.first_visit(root):
+                self.plugin(root)
 
     # Plugins -----------------------------------------------------------------
 
     def plugin_roots(self):
         """Folders of installed plugins.
 
-        The record's format is not documented, so take any path inside the
-        plugins folder that it names, whatever its structure.
+        The record's format is not documented, so take any folder it names that
+        is inside the plugins folder or is laid out like a plugin.
         """
-        plugins = os.path.join(self.config_dir, "plugins")
+        plugins = self.env.plugin_dir or os.path.join(self.config_dir, "plugins")
         roots = []
         record = os.path.join(plugins, "installed_plugins.json")
         data = safe.read_json(record, self.result)
         if data is not None:
             inside = os.path.normcase(os.path.realpath(plugins)) + os.sep
-            stack = [data]
-            while stack:
-                value = stack.pop()
-                if isinstance(value, dict):
-                    stack.extend(value.values())
-                elif isinstance(value, list):
-                    stack.extend(value)
-                elif isinstance(value, str) and os.path.isabs(value) and safe.is_dir(value):
-                    if os.path.normcase(os.path.realpath(value)).startswith(inside):
-                        roots.append(value)
-            if not roots and data.get("plugins"):
-                self.result.skip(record, "no plugin folders could be identified from this file")
+
+            def looks_like_plugin(folder):
+                return os.path.normcase(os.path.realpath(folder)).startswith(inside) or any(
+                    safe.exists(os.path.join(folder, part), self.result)
+                    for part in (".claude-plugin", ".mcp.json", os.path.join("hooks", "hooks.json"))
+                )
+
+            def folders(value):
+                found, stack = [], [value]
+                while stack:
+                    value = stack.pop()
+                    if isinstance(value, dict):
+                        stack.extend(value.values())
+                    elif isinstance(value, list):
+                        stack.extend(value)
+                    elif isinstance(value, str) and os.path.isabs(value) and safe.is_dir(value, self.result):
+                        if looks_like_plugin(value):
+                            found.append(value)
+                return found
+
+            entries = data.get("plugins")
+            if isinstance(entries, dict):
+                for name, entry in entries.items():
+                    found = folders(entry)
+                    roots += found
+                    if not found:
+                        self.result.skip(
+                            f"plugin {self.result.scrubber.local(name)}", "its folder could not be identified")
+            else:
+                roots += folders(data)
+                if entries and not roots:
+                    self.result.skip(record, "no plugin folders could be identified from this file")
         synced = os.path.join(plugins, "synced")
         for account in safe.listdir(synced, self.result):
             account_dir = os.path.join(synced, account)
-            if safe.is_dir(account_dir):
+            if safe.is_dir(account_dir, self.result):
                 for name in safe.listdir(account_dir, self.result):
-                    if safe.is_dir(os.path.join(account_dir, name)):
+                    if safe.is_dir(os.path.join(account_dir, name), self.result):
                         roots.append(os.path.join(account_dir, name))
         return sorted(set(roots))
 
@@ -275,8 +329,8 @@ class _Collector:
         scrub = self.result.scrubber
         manifest_path = os.path.join(root, ".claude-plugin", "plugin.json")
         manifest = safe.read_json(manifest_path, self.result) or {}
-        name = scrub.clean(manifest.get("name") or os.path.basename(root))
-        data = {"version": scrub.clean(manifest.get("version", "")), "files": self.folder_digest(root, name)}
+        name = scrub.local(manifest.get("name") or os.path.basename(root)).replace("\n", " ")
+        data = {"version": scrub.local(manifest.get("version", "")), "files": self.folder_digest(root, name)}
         self.result.add(Item("plugin", SOURCE, root, name, data, f"plugin|{name}"))
 
         for key, default in (("mcpServers", ".mcp.json"), ("hooks", os.path.join("hooks", "hooks.json"))):
@@ -293,7 +347,7 @@ class _Collector:
                 if not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
                     self.result.skip(f"{key} of plugin {name}", "points outside the plugin folder")
                     continue
-                if safe.exists(path) and self.first_visit(path):
+                if safe.exists(path, self.result) and self.first_visit(path):
                     data = safe.read_json(path, self.result)
                     if data is not None:
                         self.plugin_part(key, data, path, root, name)
@@ -337,6 +391,7 @@ def collect(env, result):
     collector.managed()
     collector.settings_file(os.path.join(collector.config_dir, "settings.json"), "user")
     collector.frontmatter_hooks(collector.config_dir)
+    collector.skill_plugins(os.path.join(collector.config_dir, "skills"))
     for folder in collector.global_config():
         collector.project(folder)
     for root in collector.plugin_roots():

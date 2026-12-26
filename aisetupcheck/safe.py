@@ -13,17 +13,36 @@ def is_network_path(path):
     return path.startswith("\\\\") or path.startswith("//")
 
 
-def exists(path):
-    return not is_network_path(path) and os.path.exists(path)
+def kind(path, result):
+    """'file', 'folder', 'other', or None if missing or not checkable.
+
+    Only a truly missing path is silent: anything else is recorded.
+    """
+    if is_network_path(path):
+        result.skip(path, "network location, not opened", failed=True)
+        return None
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError) as error:
+        result.skip(path, f"could not be opened ({type(error).__name__})", failed=True)
+        return None
+    return "folder" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
 
 
-def is_dir(path):
-    return not is_network_path(path) and os.path.isdir(path)
+def exists(path, result):
+    return kind(path, result) is not None
+
+
+def is_dir(path, result):
+    return kind(path, result) == "folder"
 
 
 def listdir(path, result):
-    if not is_dir(path):
-        if exists(path):
+    found = kind(path, result)
+    if found != "folder":
+        if found:
             result.skip(path, "expected a folder", failed=True)
         return []
     try:
@@ -80,3 +99,21 @@ def as_dict(value):
 
 def as_list(value):
     return value if isinstance(value, list) else []
+
+
+def _wanted(value, kind_of, result, what):
+    if value is None:
+        return kind_of()
+    if isinstance(value, kind_of):
+        return value
+    result.skip(what, "unexpected format", failed=True)
+    return kind_of()
+
+
+def want_dict(value, result, what):
+    """Like as_dict, but a wrong type is recorded as not checked."""
+    return _wanted(value, dict, result, what)
+
+
+def want_list(value, result, what):
+    return _wanted(value, list, result, what)

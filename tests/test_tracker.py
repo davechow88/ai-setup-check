@@ -57,7 +57,7 @@ def test_accepting_and_changing_a_server(env):
     desktop(env, a={"command": "node", "args": ["other.js"]})
     result = check(env)
     assert "Changed server" in result.findings[0].detail
-    assert mark(env, result.findings[0].id)
+    assert mark(env, result.findings[0].reference)
     assert not check(env).findings
     desktop(env, a=CLEAN)
     result = check(env)
@@ -67,30 +67,30 @@ def test_accepting_and_changing_a_server(env):
 def test_expected_finding_returns_when_item_changes(env):
     config = {"command": "npx", "args": ["pkg"]}
     desktop(env, a=config)
-    reference = check(env).findings[0].id
+    reference = check(env).findings[0].reference
     assert mark(env, reference)
     result = check(env)
-    assert not result.findings and [f.id for f in result.expected] == [reference]
+    assert not result.findings and [f.reference for f in result.expected] == [reference]
     desktop(env, a={"command": "npx", "args": ["pkg", "--verbose"]})
     result = check(env)
-    assert {f.rule for f in result.findings} == {2, 8} and reference in result.fresh
+    assert {f.rule for f in result.findings} == {2, 8} and result.findings and any(f.id in result.fresh for f in result.findings if f.rule == 2)
     desktop(env, a=config)  # changing it back does not revive the old approval
     assert 2 in {f.rule for f in check(env).findings}
 
 
 def test_undo_expected(env):
     desktop(env, a={"command": "npx", "args": ["pkg"]})
-    reference = check(env).findings[0].id
+    reference = check(env).findings[0].reference
     mark(env, reference)
     assert mark(env, reference, expected=False)
-    assert [f.id for f in check(env).findings] == [reference]
+    assert [f.reference for f in check(env).findings] == [reference]
     assert mark(env, "00000000") is None
 
 
 def test_narrow_permission_rules_do_not_reopen(env):
     path = Path(env.home) / ".claude" / "settings.json"
     write(path, {"permissions": {"allow": ["Bash(python3 *)"]}})
-    mark(env, check(env).findings[0].id)
+    mark(env, check(env).findings[0].reference)
     write(path, {"permissions": {"allow": ["Bash(python3 *)", "Bash(git status)"]}})
     assert not check(env).findings
     write(path, {"permissions": {"allow": ["Bash(python3 *)", "Bash(node *)"]}})
@@ -174,7 +174,7 @@ def test_damaged_record_is_reported(env, content):
 
 def test_saved_record_holds_no_secret_or_setting(env):
     build_risky(env)
-    reference = check(env).findings[0].id
+    reference = check(env).findings[0].reference
     mark(env, reference)
     saved = "".join(p.read_text() for p in Path(tracker.state_dir(env)).iterdir())
     for label, value in SECRETS.items():

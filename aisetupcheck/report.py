@@ -21,8 +21,8 @@ def as_data(result):
         counts[item.kind] = counts.get(item.kind, 0) + 1
     def plain(finding):
         data = {k: clean(v) if isinstance(v, str) else v for k, v in asdict(finding).items()}
-        del data["item_id"], data["variant"]
-        return {"reference": finding.id, "new_since_last_check": finding.id in result.fresh, **data}
+        del data["item_id"], data["variant"], data["reference"]
+        return {"reference": finding.reference or finding.id, "new_since_last_check": finding.id in result.fresh, **data}
 
     return {
         "first_check": result.first_check,

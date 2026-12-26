@@ -167,14 +167,14 @@ def test_install_and_remove_on_mac(env):
 
     def fake(arguments):
         calls.append(arguments)
-        return 0
+        return 113 if arguments[1] == "print" else 0  # not loaded
 
     schedule.install(env, fake)
     agent = plistlib.loads(Path(schedule.agent_path(env)).read_bytes())
     assert agent["StartInterval"] == 3600 and agent["ProgramArguments"][-1] == "hourly"
     assert calls[-1][1] == "bootstrap" and schedule.is_installed(env, fake)
     schedule.remove(env, fake)
-    assert not schedule.is_installed(env, fake) and calls[-1][1] == "bootout"
+    assert not schedule.is_installed(env, fake) and calls[-2][1] == "bootout"
 
 
 def test_install_and_remove_on_windows(tmp_path):
@@ -187,6 +187,8 @@ def test_install_and_remove_on_windows(tmp_path):
             assert "<Task " in Path(arguments[5]).read_text(encoding="utf-16")
             tasks.add(name)
         elif verb == "/Delete":
+            if name not in tasks:
+                return 1
             tasks.remove(name)
         return 0 if verb != "/Query" or name in tasks else 1
 

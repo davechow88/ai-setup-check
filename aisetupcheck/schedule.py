@@ -10,6 +10,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 from xml.sax.saxutils import escape
 
 TASK_NAME = "AI Setup Check"
@@ -124,16 +125,28 @@ def install(env, run=_run, program=None):
 
 
 def is_installed(env, run=_run):
-    if env.platform == "windows":
-        return run([_schtasks(), "/Query", "/TN", TASK_NAME]) == 0
-    return os.path.exists(agent_path(env))
+    if env.platform != "windows":
+        return os.path.exists(agent_path(env))
+    code = run([_schtasks(), "/Query", "/TN", TASK_NAME])
+    if code not in (0, 1):
+        raise ScheduleError("Windows could not say whether the scheduled task exists.")
+    return code == 0
 
 
-def remove(env, run=_run):
+def remove(env, run=_run, wait=time.sleep):
     if env.platform == "windows":
-        if is_installed(env, run) and run([_schtasks(), "/Delete", "/TN", TASK_NAME, "/F"]) != 0:
+        run([_schtasks(), "/Delete", "/TN", TASK_NAME, "/F"])  # fails if there is none
+        if is_installed(env, run):
             raise ScheduleError("Windows did not remove the scheduled task.")
         return
-    run(["/bin/launchctl", "bootout", f"{_domain()}/{LABEL}"])
+    service = f"{_domain()}/{LABEL}"
+    run(["/bin/launchctl", "bootout", service])  # fails if it is not loaded
+    for _ in range(20):
+        code = run(["/bin/launchctl", "print", service])
+        if code > 0:
+            break
+        wait(0.5)
+    else:
+        raise ScheduleError("macOS did not stop the hourly check.")
     if os.path.exists(agent_path(env)):
         os.remove(agent_path(env))

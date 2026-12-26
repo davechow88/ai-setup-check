@@ -32,12 +32,14 @@ class Env:
     managed_dir: str = ""  # Claude Code file-based managed settings
     plist_dir: str = ""
     claude_config_dir: str = ""
+    plugin_dir: str = ""  # CLAUDE_CODE_PLUGIN_CACHE_DIR
     registry: object = field(default=lambda: [])
 
     @classmethod
     def detect(cls):
         home = os.path.expanduser("~")
         config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")
+        plugin_dir = os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR", "")
         if sys.platform == "win32":
             program_files = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files")
             return cls(
@@ -47,6 +49,7 @@ class Env:
                 localappdata=os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local"),
                 managed_dir=os.path.join(program_files, "ClaudeCode"),
                 claude_config_dir=config_dir,
+                plugin_dir=plugin_dir,
                 registry=_read_registry,
             )
         if sys.platform == "darwin":
@@ -56,5 +59,6 @@ class Env:
                 managed_dir="/Library/Application Support/ClaudeCode",
                 plist_dir="/Library/Managed Preferences",
                 claude_config_dir=config_dir,
+                plugin_dir=plugin_dir,
             )
         raise SystemExit("AI Setup Check runs on Windows and macOS only.")

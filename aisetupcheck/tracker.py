@@ -28,7 +28,7 @@ def state_dir(env):
     return os.path.join(env.home, "Library", "Application Support", "AISetupCheck")
 
 
-def fingerprint(item, scrubber):
+def fingerprint(item):
     data = item.data
     if item.kind == "permissions":
         # Claude Code adds narrow rules during normal use. Only risky parts count.
@@ -38,14 +38,8 @@ def fingerprint(item, scrubber):
             "secret_settings": data.get("secret_settings"),
         }
 
-    def clean(value):
-        if isinstance(value, dict):
-            return {scrubber.clean(k): clean(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [clean(v) for v in value]
-        return scrubber.clean(value) if isinstance(value, str) else value
-
-    text = json.dumps(clean(data), sort_keys=True, default=str)
+    data = {k: v for k, v in data.items() if k != "incomplete"}
+    text = json.dumps(data, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
@@ -135,17 +129,43 @@ def _change_finding(item, flag):
     )
 
 
+def _recovered(state, result, first):
+    """Apps where something unreadable when first seen can now be read.
+
+    Their items were there all along, so they are not reported as new.
+    """
+    failing = {}
+    for app, what in result.failures:
+        failing.setdefault(app, set()).add(_key(what))
+    if first:
+        state["pending"] = {app: sorted(found) for app, found in failing.items()}
+        return set()
+    recovered, pending = set(), {}
+    for app, before in state.get("pending", {}).items():
+        still = set(before) & failing.get(app, set())
+        if still != set(before):
+            recovered.add(app)
+        if still:
+            pending[app] = sorted(still)
+    state["pending"] = pending
+    return recovered
+
+
 def compare(state, result, first):
     """Update the state from this scan and adjust the findings to match."""
     result.first_check = first
     items, present, prints = state["items"], set(), {}
+    recovered = _recovered(state, result, first)
     for item in result.items:
-        key, mark = _key(item.id), fingerprint(item, result.scrubber)
+        key, mark = _key(item.id), fingerprint(item)
         present.add(key)
-        prints[item.id] = mark
         old = items.get(key)
+        if old is not None and item.data.get("incomplete"):
+            mark = old["fp"]  # part of it could not be read just now
+        prints[item.id] = mark
         if old is None:
-            flag = None if first or item.kind not in _WATCHED else "new"
+            quiet = first or _APP[item.source] in recovered
+            flag = None if quiet or item.kind not in _WATCHED else "new"
         elif old["fp"] != mark:
             flag = None if item.kind not in _WATCHED else (old.get("flag") or "changed")
         else:
@@ -163,6 +183,8 @@ def compare(state, result, first):
     shown, hidden = [], []
     for finding in result.findings:
         mark = prints[finding.item_id]
+        # Tied to what the person saw: it stops matching if the item changes.
+        finding.reference = _key(f"{finding.id}|{mark}")[:8]
         approved = state["expected"].get(finding.id)
         if approved and approved["fp"] == mark:
             hidden.append(finding)
@@ -180,12 +202,13 @@ def check(env, result, announce=None):
     """A scheduled or manual check: compare, then record what was reported.
 
     announce(result) returns ids of findings it could not tell anyone about.
+    Notifications are slow, so they are sent without holding the lock, and only
+    after the check has been saved.
     """
     folder = state_dir(env)
     with locked(folder):
         state, first = load(folder, result)
         prints = compare(state, result, first)
-        missed = announce(result) if announce else set()
         apps = {item.id: _APP[item.source] for item in result.items}
         seen, seen_app = {}, {}
         # What was announced before stays announced while its app cannot be read.
@@ -193,10 +216,22 @@ def check(env, result, announce=None):
             app = state.get("seen_app", {}).get(key)
             if app in result.incomplete:
                 seen[key], seen_app[key] = mark, app
-        for finding in result.findings:
-            if finding.id not in missed:
-                seen[finding.id], seen_app[finding.id] = prints[finding.item_id], apps[finding.item_id]
+        reported = {f.id: (prints[f.item_id], apps[f.item_id]) for f in result.findings}
+        for key, (mark, app) in reported.items():
+            if not announce or key not in result.fresh:
+                seen[key], seen_app[key] = mark, app
         state["seen"], state["seen_app"] = seen, seen_app
+        save(folder, state)
+    if not announce:
+        return
+    delivered = result.fresh - set(announce(result))
+    if not delivered:
+        return
+    with locked(folder):
+        state, _ = load(folder, result)
+        for key in delivered:
+            if key in reported:
+                state["seen"][key], state.setdefault("seen_app", {})[key] = reported[key]
         save(folder, state)
 
 
@@ -205,9 +240,11 @@ def set_expected(env, result, reference, expected=True):
     folder = state_dir(env)
     with locked(folder):
         state, first = load(folder, result)
+        if first:
+            return None  # nothing has been shown to anyone yet
         prints = compare(state, result, first)
         pool = result.findings if expected else result.expected
-        finding = next((f for f in pool if f.id == reference), None)
+        finding = next((f for f in pool if f.reference == reference), None)
         if finding is None:
             return None
         key = _key(finding.item_id)

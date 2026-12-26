@@ -20,7 +20,7 @@ class System:
             self.task = True
         elif verb in ("/Delete", "bootout"):
             self.task = False
-        return 1 if verb == "/Query" and not self.task else 0
+        return 1 if verb in ("/Query", "print") and not self.task else 0
 
     def powershell(self, script, values, wait=True):
         self.scripts.append((script, values))

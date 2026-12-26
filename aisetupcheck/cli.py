@@ -58,7 +58,7 @@ def main(argv=None):
         except (schedule.ScheduleError, OSError) as error:
             _print(f"Could not change the hourly check ({type(error).__name__}).\n")
             return 1
-        _print("The hourly check is on.\n" if command == "schedule" else "The hourly check is off.\n")
+        _print("The hourly check is on.\n" if command == "schedule" else "The hourly check is off. The saved record is kept.\n")
         return 0
     result = scan(env)
     try:

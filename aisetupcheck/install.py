@@ -55,7 +55,10 @@ def _inside(path, folder):
 
 
 def is_installed(env, run=schedule._run):
-    return os.path.exists(executable(env)) and schedule.is_installed(env, run)
+    try:
+        return os.path.exists(executable(env)) and schedule.is_installed(env, run)
+    except schedule.ScheduleError:
+        return True  # unsure: still offer to uninstall
 
 
 def _powershell(script, values, wait=True):
@@ -103,9 +106,15 @@ def install(env, source=None, run=schedule._run, powershell=_powershell):
                 shutil.copyfile(source, temporary)
                 os.replace(temporary, executable(env))
             else:
+                # Copy first, so a failed copy leaves the old program in place.
+                new, old = target + ".new", target + ".old"
+                for leftover in (new, old):
+                    shutil.rmtree(leftover, ignore_errors=True)
+                shutil.copytree(source, new, symlinks=True)
                 if os.path.isdir(target):
-                    shutil.rmtree(target)
-                shutil.copytree(source, target, symlinks=True)
+                    os.rename(target, old)
+                os.rename(new, target)
+                shutil.rmtree(old, ignore_errors=True)
         schedule.install(env, run, program=(executable(env), ["hourly"], os.path.dirname(executable(env))))
     except OSError as error:
         raise InstallError(f"Could not copy the program ({type(error).__name__}). Close it and try again.")

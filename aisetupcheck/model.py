@@ -38,10 +38,11 @@ class Finding:
     detail: str = ""
     item_id: str = ""
     variant: str = ""  # tells two findings of one rule on one item apart
+    reference: str = ""  # what a person types; changes when the item changes
 
     @property
     def id(self):
-        """Short reference a person can type."""
+        """Stays the same while the item changes."""
         text = f"{self.rule}|{self.item_id}|{self.variant}"
         return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
 
@@ -58,6 +59,7 @@ class ScanResult:
         self._ids = {}
         self.reading = ""  # which app is being read
         self.incomplete = set()  # apps where something could not be read
+        self.failures = set()  # (app, what) for each failed read
 
     def add(self, item):
         seen = self._ids.get(item.id, 0) + 1
@@ -70,6 +72,7 @@ class ScanResult:
         """Record something not checked. failed means a read went wrong this time."""
         if failed and self.reading:
             self.incomplete.add(self.reading)
+            self.failures.add((self.reading, str(what)))
         entry = (str(what), reason)
         if entry not in self.not_checked:
             self.not_checked.append(entry)

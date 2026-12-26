@@ -45,6 +45,8 @@ def run(env, send=None):
 
         tracker.check(env, result, announce)
     except tracker.Busy:
+        with contextlib.suppress(OSError):
+            record(env, "another check was running")
         return 0
     except Exception as error:  # the window shows this; only the type is kept
         with contextlib.suppress(OSError):

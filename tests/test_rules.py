@@ -145,14 +145,13 @@ def test_rule6(mac):
         hook("echo done"),
         hook("jq -r .tool_input | grep x"),
         hook(kind="http", url="http://localhost:8080/hook"),
-        hook("./run.py", scripts=["print('hi')"]),
     ):
         result = item_findings(mac, "hook", data)
         assert not result.findings and not result.not_checked, data
 
 
 def test_rule6_unknown_is_not_checked(mac):
-    for data in (hook("my-tool --send"), hook("./gone.sh", unread_script=True), hook("echo x && some-binary")):
+    for data in (hook("./run.py", scripts=["print('hi')"]), hook("my-tool --send"), hook("./gone.sh", unread_script=True), hook("echo x && some-binary")):
         result = item_findings(mac, "hook", data)
         assert not result.findings and result.not_checked, data
 

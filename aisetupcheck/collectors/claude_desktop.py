@@ -23,7 +23,7 @@ def collect(env, result):
     data = safe.read_json(path, result)
     if data is not None:
         add_servers(result, "claude_desktop", path, data.get("mcpServers"))
-    installed = safe.is_dir(folder)
+    installed = safe.is_dir(folder, result)
     if env.platform == "windows":
         packages = os.path.join(env.localappdata, "Packages")
         for name in safe.listdir(packages, result):
