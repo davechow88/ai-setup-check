@@ -1,0 +1,222 @@
+"""Remember earlier checks: the baseline, rule 8 and "mark as expected".
+
+Only fingerprints and ids are saved, never setting values. Fingerprints are
+made from settings that already have secrets removed, so replacing one
+plain-text secret with another does not count as a change.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import time
+
+from . import rules
+from .model import MEDIUM, Finding
+
+VERSION = 1
+_WATCHED = {"mcp_server": "server", "hook": "hook", "plugin": "plugin", "browser_extension": "extension"}
+
+
+class Busy(Exception):
+    """Another check is saving its results right now."""
+
+
+def state_dir(env):
+    if env.platform == "windows":
+        return os.path.join(env.localappdata, "AISetupCheck")
+    return os.path.join(env.home, "Library", "Application Support", "AISetupCheck")
+
+
+def fingerprint(item, scrubber):
+    data = item.data
+    if item.kind == "permissions":
+        # Claude Code adds narrow rules during normal use. Only risky parts count.
+        data = {
+            "default_mode": data.get("default_mode"),
+            "broad": sorted({b for b in map(rules.broad_shell_rule, data.get("allow", [])) if b}),
+            "secret_settings": data.get("secret_settings"),
+        }
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {scrubber.clean(k): clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        return scrubber.clean(value) if isinstance(value, str) else value
+
+    text = json.dumps(clean(data), sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _key(text):
+    """Ids hold file paths and names, so only their hash is saved."""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _empty():
+    return {"version": VERSION, "items": {}, "expected": {}, "seen": {}}
+
+
+def load(folder, result):
+    """Return (state, is this the first check)."""
+    path = os.path.join(folder, "state.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            state = json.load(handle)
+        if state.get("version") != VERSION or not all(
+            isinstance(state.get(k), dict) for k in ("items", "expected", "seen")
+        ):
+            raise ValueError
+        if not all(isinstance(v, dict) and "fp" in v for v in state["items"].values()):
+            raise ValueError
+        return state, False
+    except FileNotFoundError:
+        return _empty(), True
+    except (OSError, ValueError, AttributeError, RecursionError):
+        with contextlib.suppress(OSError):
+            os.replace(path, path + ".damaged")
+        result.skip(
+            "Changes since the last check",
+            "the saved record was damaged, so anything added before now is not marked as new",
+        )
+        return _empty(), True
+
+
+def save(folder, state):
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "state.json")
+    temporary = f"{path}.{os.getpid()}.tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    os.replace(temporary, path)
+
+
+@contextlib.contextmanager
+def locked(folder, wait=30):
+    """One save at a time, so the hourly run cannot undo a person's choice."""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "lock")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            break
+        except FileExistsError:
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(path) > 600:  # left by a crash
+                    os.remove(path)
+                    continue
+            if time.monotonic() > deadline:
+                raise Busy()
+            time.sleep(0.2)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+_APP = {
+    "claude_code": "Claude Code", "claude_desktop": "Claude desktop",
+    "chrome": "Chrome and Edge", "edge": "Chrome and Edge",
+}
+
+
+def _change_finding(item, flag):
+    noun = _WATCHED[item.kind]
+    return Finding(
+        8, MEDIUM, rules.label(item), item.location,
+        "Something new or altered may reach your files or data without you knowing.",
+        "If you or your trainer did this, mark it as expected. If not, remove it.",
+        f"{'New' if flag == 'new' else 'Changed'} {noun} since an earlier check.",
+        item_id=item.id,
+    )
+
+
+def compare(state, result, first):
+    """Update the state from this scan and adjust the findings to match."""
+    result.first_check = first
+    items, present, prints = state["items"], set(), {}
+    for item in result.items:
+        key, mark = _key(item.id), fingerprint(item, result.scrubber)
+        present.add(key)
+        prints[item.id] = mark
+        old = items.get(key)
+        if old is None:
+            flag = None if first or item.kind not in _WATCHED else "new"
+        elif old["fp"] != mark:
+            flag = None if item.kind not in _WATCHED else (old.get("flag") or "changed")
+        else:
+            flag = old.get("flag")
+        items[key] = {"fp": mark, "flag": flag, "app": _APP[item.source]}
+        if flag:
+            result.findings.append(_change_finding(item, flag))
+
+    # Forget removed items, unless something in that app could not be read:
+    # they may still be there, and must not look new next time.
+    for key in [k for k in items if k not in present]:
+        if items[key].get("app") not in result.incomplete:
+            del items[key]
+
+    shown, hidden = [], []
+    for finding in result.findings:
+        mark = prints[finding.item_id]
+        approved = state["expected"].get(finding.id)
+        if approved and approved["fp"] == mark:
+            hidden.append(finding)
+            continue
+        state["expected"].pop(finding.id, None)  # the item changed
+        shown.append(finding)
+        if state["seen"].get(finding.id) != mark:
+            result.fresh.add(finding.id)
+    result.findings, result.expected = shown, hidden
+    rules.sort(result.findings)
+    return prints
+
+
+def check(env, result, announce=None):
+    """A scheduled or manual check: compare, then record what was reported.
+
+    announce(result) returns ids of findings it could not tell anyone about.
+    """
+    folder = state_dir(env)
+    with locked(folder):
+        state, first = load(folder, result)
+        prints = compare(state, result, first)
+        missed = announce(result) if announce else set()
+        apps = {item.id: _APP[item.source] for item in result.items}
+        seen, seen_app = {}, {}
+        # What was announced before stays announced while its app cannot be read.
+        for key, mark in state["seen"].items():
+            app = state.get("seen_app", {}).get(key)
+            if app in result.incomplete:
+                seen[key], seen_app[key] = mark, app
+        for finding in result.findings:
+            if finding.id not in missed:
+                seen[finding.id], seen_app[finding.id] = prints[finding.item_id], apps[finding.item_id]
+        state["seen"], state["seen_app"] = seen, seen_app
+        save(folder, state)
+
+
+def set_expected(env, result, reference, expected=True):
+    """Mark or unmark one finding. Returns it, or None if there is no match."""
+    folder = state_dir(env)
+    with locked(folder):
+        state, first = load(folder, result)
+        prints = compare(state, result, first)
+        pool = result.findings if expected else result.expected
+        finding = next((f for f in pool if f.id == reference), None)
+        if finding is None:
+            return None
+        key = _key(finding.item_id)
+        if expected:
+            if finding.rule == 8:
+                state["items"][key]["flag"] = None
+            else:
+                state["expected"][finding.id] = {"fp": prints[finding.item_id]}
+        else:
+            state["expected"].pop(finding.id, None)
+        save(folder, state)
+        return finding

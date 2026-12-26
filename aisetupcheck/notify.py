@@ -1,0 +1,78 @@
+"""Desktop notifications, one per item.
+
+Only fixed system programs are started, by full path. Text that came from
+files is passed as data, never as part of a script.
+"""
+
+import os
+import subprocess
+
+TITLE = "AI Setup Check"
+
+# .NET NotifyIcon: needs no registration and no administrator rights.
+_WINDOWS_SCRIPT = (
+    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+    "$n=New-Object System.Windows.Forms.NotifyIcon;"
+    "$n.Icon=[System.Drawing.SystemIcons]::Warning;$n.Visible=$true;"
+    "$n.ShowBalloonTip(10000,$env:AISC_TITLE,$env:AISC_BODY,[System.Windows.Forms.ToolTipIcon]::Warning);"
+    "Start-Sleep -Seconds 8;$n.Dispose()"
+)
+
+
+def _short(text, limit=250):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def command(platform, body):
+    """Return (program and arguments, extra environment) for one notification."""
+    body = _short(body)
+    if platform == "windows":
+        root = os.environ.get("SystemRoot", r"C:\Windows")
+        powershell = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        return (
+            [powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", _WINDOWS_SCRIPT],
+            {"AISC_TITLE": TITLE, "AISC_BODY": body},
+        )
+    return (
+        [
+            "/usr/bin/osascript", "-e", "on run argv",
+            "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e", "end run", TITLE, body,
+        ],
+        {},
+    )
+
+
+def send(platform, body):
+    """Show one notification. Returns True if the system accepted it."""
+    arguments, extra = command(platform, body)
+    try:
+        done = subprocess.run(
+            arguments, env={**os.environ, **extra}, capture_output=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def messages(result):
+    """[(text, ids of the findings it announces)] for one check."""
+    fresh = [f for f in result.findings if f.id in result.fresh]
+    if not fresh:
+        return []
+    if result.first_check:
+        # One summary instead of a pile of pop-ups for what was already there.
+        count = len(fresh)
+        return [(f"First check: {count} thing{'s' if count != 1 else ''} to look at. Open AI Setup Check.",
+                 [f.id for f in fresh])]
+    groups = {}
+    for finding in fresh:
+        groups.setdefault(finding.item_id, []).append(finding)
+    out = []
+    for found in groups.values():
+        first = found[0]
+        detail = first.detail if len(found) == 1 else f"{len(found)} things to check."
+        out.append((result.scrubber.clean(f"{first.item}: {detail}"), [f.id for f in found]))
+    return out

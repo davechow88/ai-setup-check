@@ -1,0 +1,16 @@
+[project]
+name = "aisetupcheck"
+version = "0.1.0"
+description = "Read-only check of AI app settings"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+
+[project.scripts]
+aisetupcheck = "aisetupcheck.cli:main"
+
+[tool.setuptools]
+packages = ["aisetupcheck", "aisetupcheck.collectors"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

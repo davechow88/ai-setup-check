@@ -1,1 +1,137 @@
-# ai-setup-check
+**Not security reviewed. Do not rely on it to protect your computer.**
+
+# AI Setup Check
+
+A check-up for people who use AI apps at work. It reads the AI settings on a
+Windows or macOS computer and reports risks in plain English. It changes
+nothing in those apps, blocks nothing and is not antivirus. No scan results
+leave the computer, and it makes no network calls.
+
+**Status:** milestone 4 of 5: report window, command line, hourly check and
+notifications. Only tested with made-up
+files on Linux. Not yet run on a real Windows computer or Mac.
+
+## Run it
+
+Needs Python 3.10 or newer. No other packages.
+
+To open the report window, with "Mark as expected" buttons and the checklist:
+
+```bash
+python -m aisetupcheck
+```
+
+To print the results instead:
+
+```bash
+python -m aisetupcheck scan
+```
+
+```bash
+python -m aisetupcheck --json
+```
+
+The window needs Python with Tk. Checklist answers are saved on this computer
+only, next to the record of earlier checks.
+
+## Hourly check
+
+```bash
+python -m aisetupcheck schedule
+```
+
+```bash
+python -m aisetupcheck unschedule
+```
+
+This uses Windows Task Scheduler or a macOS launch agent, as the signed-in
+person, with no administrator rights. It starts this copy of the program, so run
+`schedule` again if you move the folder.
+
+You get one notification for each new item that needs attention, even if it has
+several findings. If the very first check is an automatic one, you get a single
+summary. The window shows when the last automatic check ran.
+
+Not yet tried on real machines. On macOS, the automatic check may be refused
+access to project folders in Documents, Desktop or Downloads; they would then be
+listed as not checked.
+
+## New, changed and expected
+
+The first check records a starting point. After that, a server, hook, plugin or
+extension that is new or altered is reported (rule 8) until you mark it as
+expected or remove it.
+
+Each finding has a reference. To accept one you meant to have, or undo that:
+
+```bash
+python -m aisetupcheck expected REFERENCE
+```
+
+```bash
+python -m aisetupcheck unexpected REFERENCE
+```
+
+An accepted finding comes back if the item changes. An extension or plugin
+update counts as a change.
+
+The record is kept on this computer only, in `%LOCALAPPDATA%\AISetupCheck`
+(Windows) or `~/Library/Application Support/AISetupCheck` (macOS). It holds
+fingerprints, not your settings.
+
+## What it reads
+
+| App | Read |
+|---|---|
+| Claude desktop | Local MCP servers in `claude_desktop_config.json` |
+| Claude Code | User, project, local and managed settings; MCP servers; hooks; plugins; permission rules |
+| Chrome and Edge | Each profile's extensions and their manifest permissions |
+
+Project settings are read only for folders Claude Code already has on record.
+
+## Rules
+
+| Rule | Severity | Reports |
+|---|---|---|
+| 1 | High | A local MCP server given the home folder, a drive root or a parent of the home folder |
+| 2 | Medium | A server started by a command that downloads code without an exact version |
+| 3 | High | A password or key written in plain text (only the setting's name is shown) |
+| 4 | High | A server reached without HTTPS |
+| 5 | High | Permission prompts bypassed, or shell commands broadly allowed |
+| 6 | Medium | A hook that contacts the internet |
+| 7 | Medium, Low if optional | A browser extension with access to all websites |
+| 8 | Medium | A server, hook, plugin or extension that is new or changed |
+
+## Not checked
+
+- Claude desktop extensions (where they are stored is not yet confirmed)
+- Claude desktop installed from the Microsoft Store
+- Claude Code inside WSL on Windows
+- A Claude Code config folder set only in a terminal
+- Browsers started with a custom user data folder; beta and other browser versions
+- Hooks in skill and agent headers, and bundled or remote plugin definitions
+- Hooks whose behaviour cannot be told from their text
+- Settings on network shares (opening them would make a network call)
+- Connectors and apps linked inside online AI accounts
+- ChatGPT, Copilot, Cursor and VS Code settings
+- What any program actually does when it runs
+- Changes to the program a server starts, when its settings stay the same
+- A secret replaced by another secret (this is not treated as a change)
+
+Secret detection uses known key formats and setting names. It can miss a secret
+stored under an unusual name or inside a web address path.
+
+A mapped network drive or mounted network volume looks like a local folder, so
+reading a project there does use the network.
+
+## Development
+
+```bash
+python -m pip install pytest
+```
+
+```bash
+python -m pytest
+```
+
+Apache-2.0. See `LICENSE`.

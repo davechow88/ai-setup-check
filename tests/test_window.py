@@ -1,0 +1,125 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from aisetupcheck import session, tracker
+
+from .conftest import SECRETS, build_risky, make_env, write
+
+
+@pytest.fixture
+def env(tmp_path):
+    return build_risky(make_env(tmp_path))
+
+
+def test_answers_are_saved(env):
+    assert session.load_answers(env) == {}
+    session.save_answer(env, 1, "yes")
+    session.save_answer(env, 5, "no")
+    session.save_answer(env, 2, "maybe")
+    assert session.load_answers(env) == {1: "yes", 5: "no"}
+    write(Path(tracker.state_dir(env)) / "checklist.json", "[")
+    assert session.load_answers(env) == {}
+
+
+def test_mark_and_undo(env):
+    reference = session.run_check(env)["findings"][0]["reference"]
+    assert session.set_expected(env, reference, True) == ""
+    data = session.run_check(env)
+    assert [f["reference"] for f in data["marked_expected"]] == [reference]
+    assert session.set_expected(env, reference, False) == ""
+    assert not session.run_check(env)["marked_expected"]
+    assert "changed" in session.set_expected(env, "00000000", True)
+
+
+def test_wording_never_claims_safety():
+    assert "does not mean" in session.headline({"findings": []})
+    assert "safe" in session.problem(OSError("secret")) and "secret" not in session.problem(OSError("secret"))
+
+
+# The window itself needs Tk and a display.
+
+def texts(widget):
+    found = []
+    for child in widget.winfo_children():
+        try:
+            found.append(str(child.cget("text")))
+        except Exception:
+            pass
+        found += texts(child)
+    return found
+
+
+def buttons(widget, label):
+    found = []
+    for child in widget.winfo_children():
+        if child.winfo_class() in ("TButton", "TRadiobutton") and str(child.cget("text")) == label:
+            found.append(child)
+        found += buttons(child, label)
+    return found
+
+
+def settle(window):
+    import time
+
+    deadline = time.monotonic() + 20
+    window.root.update()
+    while window.busy:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+        window.root.update()
+
+
+@pytest.fixture
+def window(env):
+    tk = pytest.importorskip("tkinter")
+    from aisetupcheck.window import Window
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    view = Window(root, env)
+    view.check()
+    settle(view)
+    yield view
+    root.destroy()
+
+
+def test_window_shows_findings_and_no_secret(window):
+    shown = "\n".join(texts(window.root))
+    assert "things to look at" in shown and "Page Helper" in shown and "Not checked" in shown
+    for label, value in SECRETS.items():
+        assert value not in shown, label
+
+
+def test_window_buttons(window):
+    before = len(buttons(window.root, "Mark as expected"))
+    buttons(window.root, "Mark as expected")[0].invoke()
+    settle(window)
+    assert len(buttons(window.root, "Mark as expected")) == before - 1
+    buttons(window.root, "Undo")[0].invoke()
+    settle(window)
+    assert len(buttons(window.root, "Mark as expected")) == before
+    buttons(window.root, "Yes")[0].invoke()
+    assert session.load_answers(window.env) == {1: "yes"}
+
+
+def test_window_reports_a_failed_check(window, monkeypatch):
+    def fail(env):
+        raise OSError("x")
+
+    monkeypatch.setattr(session, "run_check", fail)
+    window.check()
+    settle(window)
+    assert "could not be completed" in window.status.cget("text")
+    assert not buttons(window.root, "Mark as expected")
+
+
+def test_checklist_button_scrolls_to_the_questions(window):
+    window.root.update()
+    assert window.canvas.yview()[0] == 0
+    window.to_questions.invoke()
+    window.root.update()
+    assert window.canvas.yview()[0] > 0.5
