@@ -48,6 +48,9 @@ def main():
     home = os.path.expanduser("~")
     if sys.platform == "win32":
         folders = [os.path.join(os.environ.get("APPDATA", ""), "Claude")]
+        data_root = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Claude-Data")
+        if os.path.isdir(data_root):
+            folders += [os.path.join(data_root, n) for n in os.listdir(data_root) if "claude" in n.lower()]
         packages = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages")
         if os.path.isdir(packages):
             folders += [os.path.join(packages, n, "LocalCache", "Roaming", "Claude")

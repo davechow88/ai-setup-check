@@ -767,3 +767,17 @@ def test_extension_update_with_the_same_access_is_quiet(env):
     assert not check(env).findings
     extension_install(env, "3.0", ["<all_urls>", "https://bank.example.com/*"])
     assert {7, 8} == {f.rule for f in check(env).findings}
+
+
+def test_packaged_windows_install_config_is_read(tmp_path):
+    env = make_env(tmp_path, "windows")
+    local = Path(env.localappdata)
+    (local / "Packages" / "Claude_abc").mkdir(parents=True)
+    before = scan(env)
+    assert any("were not found" in reason for _, reason in before.gaps)
+    write(local / "Claude-Data" / "claude_abc" / "claude_desktop_config.json",
+          {"mcpServers": {"s": {"command": "npx", "args": ["x"]}}})
+    after = scan(env)
+    assert 2 in {f.rule for f in after.findings}
+    assert not any("were not found" in reason for _, reason in after.gaps)
+    assert any("extensions" in what for what, _ in after.gaps)

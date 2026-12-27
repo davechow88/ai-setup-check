@@ -107,7 +107,7 @@ fingerprints, not your settings.
 
 | App | Read |
 |---|---|
-| Claude desktop | Local MCP servers in `claude_desktop_config.json` |
+| Claude desktop | Local MCP servers in `claude_desktop_config.json`, including the `%LOCALAPPDATA%\Claude-Data` folder of a packaged Windows install |
 | Claude Code | User, project, local and managed settings; MCP servers; hooks; permission rules; installed, synced and skills-folder plugins |
 | Chrome and Edge | Each profile's extensions and their manifest permissions |
 
@@ -129,7 +129,8 @@ Project settings are read only for folders Claude Code already has on record.
 ## Not checked
 
 - Claude desktop extensions (where they are stored is not yet confirmed)
-- Claude desktop installed from the Microsoft Store
+- A packaged (Microsoft Store style) Windows install whose settings are not in
+  `%LOCALAPPDATA%\Claude-Data`
 - Claude Code inside WSL on Windows
 - A Claude Code config folder set only in a terminal
 - Browsers started with a custom user data folder; beta and other browser versions
