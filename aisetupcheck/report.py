@@ -14,6 +14,38 @@ CHECKLIST = (
 )
 
 
+def card_key(finding, items):
+    """One browser extension is shown once, however many places it is installed.
+
+    Grouped by the browser's ID: a name can be copied by another extension.
+    """
+    item = items.get(finding.item_id)
+    if item is not None and item.kind == "browser_extension":
+        return ("extension", item.data["extension_id"])
+    return ("item", finding.item_id)
+
+
+def _cards(findings, result, plain):
+    items = {item.id: item for item in result.items}
+    groups = {}
+    for finding in findings:
+        groups.setdefault((card_key(finding, items), finding.rule, finding.severity, finding.detail), []).append(finding)
+    cards = []
+    for (key, *_), found in groups.items():
+        card = plain(found[0])
+        card["references"] = [f.reference or f.id for f in found]
+        card["new_since_last_check"] = any(f.id in result.fresh for f in found)
+        if key[0] == "extension":
+            installs = [items[f.item_id] for f in found]
+            first = installs[0]
+            name = first.name.rsplit(f" ({first.source.title()}, ", 1)[0]
+            places = ", ".join(sorted({f"{i.source.title()} ({i.data['profile']})" for i in installs}))
+            card["item"] = result.scrubber.clean(f"{name} (browser extension)")
+            card["location"] = result.scrubber.clean(f"{places}. Extension ID {key[1]}")
+        cards.append(card)
+    return cards
+
+
 def as_data(result):
     clean = result.scrubber.clean
     counts = {}
@@ -28,8 +60,8 @@ def as_data(result):
         "first_check": result.first_check,
         "checked": counts,
         "could_not_check": [{"what": clean(w), "reason": clean(r)} for w, r in result.gaps],
-        "findings": [plain(f) for f in result.findings],
-        "marked_expected": [plain(f) for f in result.expected],
+        "findings": _cards(result.findings, result, plain),
+        "marked_expected": _cards(result.expected, result, plain),
         "not_checked": [{"what": clean(w), "reason": clean(r)} for w, r in result.not_checked]
         + [{"what": w, "reason": r} for w, r in LIMITS],
         "checklist": list(CHECKLIST),
@@ -64,12 +96,12 @@ def text(data, commands=True, answers=None):
             f"  Why it matters: {f['why']}",
             f"  What to do: {f['action']}",
             f"  Where: {f['location']}",
-        ] + ([f"  Reference: {f['reference']}"] if commands else [])
+        ] + ([f"  Reference: {','.join(f['references'])}"] if commands else [])
     if data["findings"] and commands:
         lines += ["", "If a finding is something you meant to have: python -m aisetupcheck expected REFERENCE"]
     if data["marked_expected"]:
         lines += ["", "Marked as expected (comes back if the item changes):"]
-        lines += [f"  - {f['reference'] + '  ' if commands else ''}{f['item']}: {f['detail']}" for f in data["marked_expected"]]
+        lines += [f"  - {','.join(f['references']) + '  ' if commands else ''}{f['item']}: {f['detail']}" for f in data["marked_expected"]]
     lines += ["", "NOT CHECKED (this does not mean safe):"]
     lines += [f"  - {e['what']}: {e['reason']}" for e in data["not_checked"]]
     lines += ["", "Ask yourself (yes/no):"]

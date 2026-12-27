@@ -168,11 +168,11 @@ class Window:
             return
         self.message.configure(text="Report saved. It lists your settings, so share it only with someone you trust.")
 
-    def mark(self, reference, expected):
+    def mark(self, references, expected):
         def done(note, error):
             self.check(session.problem(error) if error else note)
 
-        self._background(lambda: session.set_expected(self.env, reference, expected), done)
+        self._background(lambda: session.set_expected(self.env, references, expected), done)
 
     # Install and uninstall ---------------------------------------------------
 
@@ -231,8 +231,8 @@ class Window:
         self._label(card, "Why it matters: " + finding["why"])
         self._label(card, "What to do: " + finding["action"])
         self._label(card, "Where: " + finding["location"], foreground=_COLOURS["low"])
-        reference = finding["reference"]
-        self._button(card, "Mark as expected", lambda: self.mark(reference, True))
+        references = finding["references"]
+        self._button(card, "Mark as expected", lambda: self.mark(references, True))
 
     def render(self):
         for child in self.body.winfo_children():
@@ -262,8 +262,8 @@ class Window:
                 row = ttk.Frame(self.body, padding=(0, 6))
                 row.pack(fill="x")
                 self._label(row, f"{finding['item']}: {finding['detail']}")
-                reference = finding["reference"]
-                self._button(row, "Undo", lambda r=reference: self.mark(r, False))
+                references = finding["references"]
+                self._button(row, "Undo", lambda r=references: self.mark(r, False))
 
         self._heading("Not checked (this does not mean safe)")
         for entry in data["not_checked"]:

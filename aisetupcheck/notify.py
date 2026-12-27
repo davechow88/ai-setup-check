@@ -7,6 +7,8 @@ files is passed as data, never as part of a script.
 import os
 import subprocess
 
+from .report import card_key
+
 TITLE = "AI Setup Check"
 
 # .NET NotifyIcon: needs no registration and no administrator rights.
@@ -60,25 +62,31 @@ def send(platform, body):
 def messages(result):
     """[(text, ids of the findings it announces)] for one check."""
     fresh = [f for f in result.findings if f.id in result.fresh]
+    items = {item.id: item for item in result.items}
     parts = len(result.new_gaps)
     unchecked = f"{parts} part{'s' if parts != 1 else ''} of your settings could not be checked"
     if result.first_check:
         # One summary instead of a pile of pop-ups for what was already there.
         if not fresh and not parts:
             return []
-        count = len(fresh)
+        count = len({(card_key(f, items), f.rule, f.severity, f.detail) for f in fresh})
         said = [f"{count} thing{'s' if count != 1 else ''} to look at"] if count else []
         said += [unchecked] if parts else []
         return [(f"First check: {', and '.join(said)}. Open AI Setup Check.",
                  [f.id for f in fresh] + result.new_gaps)]
     groups = {}
     for finding in fresh:
-        groups.setdefault(finding.item_id, []).append(finding)
+        groups.setdefault(card_key(finding, items), []).append(finding)
     out = []
     for found in groups.values():
         first = found[0]
-        detail = first.detail if len(found) == 1 else f"{len(found)} things to check."
-        out.append((result.scrubber.clean(f"{first.item}: {detail}"), [f.id for f in found]))
+        name = first.item
+        if len({f.item_id for f in found}) > 1:  # one extension, several places
+            item = items[first.item_id]
+            name = item.name.rsplit(f" ({item.source.title()}, ", 1)[0]
+        things = {(f.rule, f.severity, f.detail) for f in found}
+        detail = first.detail if len(things) == 1 else f"{len(things)} things to check."
+        out.append((result.scrubber.clean(f"{name}: {detail}"), [f.id for f in found]))
     if parts:
         out.append((f"{unchecked[0].upper()}{unchecked[1:]}. Open AI Setup Check.", result.new_gaps))
     return out

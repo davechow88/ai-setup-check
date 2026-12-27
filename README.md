@@ -81,6 +81,10 @@ The first check records a starting point. After that, a server, hook, plugin or
 extension that is new or altered is reported (rule 8) until you mark it as
 expected or remove it.
 
+A browser extension is listed once, with every browser and profile it is in, and
+**Mark as expected** covers all of those. Installing it somewhere new, or giving
+it more access, is reported again.
+
 **Save report** in the window writes the results and your checklist answers to a
 text file that you choose, so you can send it to a trainer. Your home folder is
 written as `~`. The program never sends it anywhere.

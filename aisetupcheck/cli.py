@@ -68,7 +68,7 @@ def main(argv=None):
             _print(report.as_json(result) if args.json else report.as_text(result))
             return 0
         wanted = command == "expected"
-        finding = tracker.set_expected(env, result, args.reference.strip().lower(), wanted)
+        finding = tracker.set_expected(env, result, [r.strip() for r in args.reference.lower().split(",") if r.strip()], wanted)
     except tracker.Busy:
         _print("Another check is running. Try again in a minute.\n")
         return 1

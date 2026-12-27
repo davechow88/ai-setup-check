@@ -305,7 +305,11 @@ def check(env, result, announce=None):
 
 
 def set_expected(env, result, reference, expected=True):
-    """Mark or unmark one finding. Returns it, or None if there is no match."""
+    """Mark or unmark findings, given one reference or a list of them.
+
+    Returns the first, or None, changing nothing, unless every one matches.
+    """
+    references = [reference] if isinstance(reference, str) else list(reference)
     folder = state_dir(env)
     with locked(folder):
         state, first = load(folder, result)
@@ -313,16 +317,16 @@ def set_expected(env, result, reference, expected=True):
             return None  # nothing has been shown to anyone yet
         prints = compare(state, result, first)
         pool = result.findings if expected else result.expected
-        finding = next((f for f in pool if f.reference == reference), None)
-        if finding is None:
+        found = {f.reference: f for f in pool}
+        if not references or any(r not in found for r in references):
             return None
-        key = _key(finding.item_id)
-        if expected:
-            if finding.rule == 8:
+        for finding in (found[r] for r in references):
+            key = _key(finding.item_id)
+            if not expected:
+                state["expected"].pop(finding.id, None)
+            elif finding.rule == 8:
                 state["items"][key]["flag"] = None
             else:
                 state["expected"][finding.id] = {"fp": prints[finding.item_id]}
-        else:
-            state["expected"].pop(finding.id, None)
         save(folder, state)
-        return finding
+        return found[references[0]]

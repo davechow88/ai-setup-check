@@ -781,3 +781,49 @@ def test_packaged_windows_install_config_is_read(tmp_path):
     assert 2 in {f.rule for f in after.findings}
     assert not any("were not found" in reason for _, reason in after.gaps)
     assert any("extensions" in what for what, _ in after.gaps)
+
+
+# One extension, many places ---------------------------------------------------
+
+def extension_in(env, profile, extension_id="a" * 32, name="E"):
+    base = Path(env.home) / "Library" / "Application Support" / "Google" / "Chrome" / profile
+    write(base / "Preferences", {})
+    write(base / "Extensions" / extension_id / "1" / "manifest.json",
+          {"name": name, "version": "1", "host_permissions": ["<all_urls>"]})
+
+
+def test_one_extension_in_two_profiles_is_one_card(env):
+    extension_in(env, "Default")
+    extension_in(env, "Profile 2")
+    extension_in(env, "Default", "b" * 32)  # same name, a different extension
+    run = scan(env)
+    cards = report.as_data(run)["findings"]
+    assert len(run.findings) == 3 and len(cards) == 2
+    both = next(c for c in cards if len(c["references"]) == 2)
+    assert both["item"] == "E (browser extension)"
+    assert "Chrome (Default), Chrome (Profile 2)" in both["location"]
+    assert "First check: 2 things" in run_hourly(env)[0]
+
+
+def test_approving_a_card_covers_its_places_but_not_a_new_one(env):
+    extension_in(env, "Default")
+    extension_in(env, "Profile 2")
+    run_hourly(env)
+    card = report.as_data(check(env))["findings"][0]
+    assert not session.set_expected(env, card["references"], True)
+    data = report.as_data(check(env))
+    assert not data["findings"] and len(data["marked_expected"]) == 1
+    extension_in(env, "Profile 3")
+    extension_in(env, "Profile 4")
+    sent = run_hourly(env)
+    assert len(sent) == 1 and sent[0].startswith("E: ")
+    assert {len(c["references"]) for c in report.as_data(scan(env))["findings"]} == {2}
+
+
+def test_a_card_is_approved_whole_or_not_at_all(env):
+    extension_in(env, "Default")
+    check(env)
+    card = report.as_data(check(env))["findings"][0]
+    assert session.set_expected(env, card["references"] + ["00000000"], True)
+    assert check(env).findings
+    assert not session.set_expected(env, card["references"], True)
