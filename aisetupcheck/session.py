@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 
 from . import hourly, install, report, tracker
@@ -81,6 +82,19 @@ def run_check(env):
     data["automatic"] = automatic_status(env)
     data["setup"] = setup_actions(env)
     return data
+
+
+def save_report(env, data, path):
+    """Write what the window shows to a file the person chose."""
+    written = time.strftime("%d %b %Y, %H:%M")
+    content = f"Saved {written}\n" + report.text(data, commands=False, answers=load_answers(env))
+    # The home folder's name is usually the person's name.
+    for home in {env.home, env.home.replace("\\", "/")}:
+        if len(home) > 3:
+            flags = re.IGNORECASE if env.platform == "windows" else 0
+            content = re.sub(re.escape(home) + r"(?=[\\/\s:'\")]|$)", "~", content, flags=flags)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
 
 
 def set_expected(env, reference, expected):

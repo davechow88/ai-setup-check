@@ -41,7 +41,11 @@ def as_json(result):
 
 
 def as_text(result):
-    data = as_data(result)
+    return text(as_data(result))
+
+
+def text(data, commands=True, answers=None):
+    """commands: include the references and the command that uses them."""
     lines = ["AI Setup Check", "Not security reviewed. Do not rely on it to protect your computer.", ""]
     checked = ", ".join(f"{n} {kind.replace('_', ' ')}" for kind, n in sorted(data["checked"].items()))
     lines.append(f"Looked at: {checked or 'no AI settings or extensions were found'}")
@@ -60,15 +64,16 @@ def as_text(result):
             f"  Why it matters: {f['why']}",
             f"  What to do: {f['action']}",
             f"  Where: {f['location']}",
-            f"  Reference: {f['reference']}",
-        ]
-    if data["findings"]:
+        ] + ([f"  Reference: {f['reference']}"] if commands else [])
+    if data["findings"] and commands:
         lines += ["", "If a finding is something you meant to have: python -m aisetupcheck expected REFERENCE"]
     if data["marked_expected"]:
         lines += ["", "Marked as expected (comes back if the item changes):"]
-        lines += [f"  - {f['reference']}  {f['item']}: {f['detail']}" for f in data["marked_expected"]]
+        lines += [f"  - {f['reference'] + '  ' if commands else ''}{f['item']}: {f['detail']}" for f in data["marked_expected"]]
     lines += ["", "NOT CHECKED (this does not mean safe):"]
     lines += [f"  - {e['what']}: {e['reason']}" for e in data["not_checked"]]
     lines += ["", "Ask yourself (yes/no):"]
-    lines += [f"  {number}. {question}" for number, question in enumerate(data["checklist"], 1)]
+    for number, question in enumerate(data["checklist"], 1):
+        answer = (answers or {}).get(number)
+        lines.append(f"  {number}. {question}" + (f"  Answer: {answer}" if answer else ""))
     return "\n".join(lines) + "\n"

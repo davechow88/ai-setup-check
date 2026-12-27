@@ -81,6 +81,10 @@ The first check records a starting point. After that, a server, hook, plugin or
 extension that is new or altered is reported (rule 8) until you mark it as
 expected or remove it.
 
+**Save report** in the window writes the results and your checklist answers to a
+text file that you choose, so you can send it to a trainer. Your home folder is
+written as `~`. The program never sends it anywhere.
+
 Each finding has a reference. To accept one you meant to have, or undo that:
 
 ```bash

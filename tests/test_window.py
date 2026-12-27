@@ -155,3 +155,15 @@ def test_redrawing_reuses_the_checklist_variables(window):
 
 def test_a_finished_check_leaves_no_stuck_record(window):
     assert not Path(tracker.state_dir(window.env), "stuck.txt").exists()
+
+
+def test_save_report_writes_what_is_shown(window, tmp_path, monkeypatch):
+    target = tmp_path / "report.txt"
+    session.save_answer(window.env, 1, "yes")
+    monkeypatch.setattr("aisetupcheck.window.filedialog.asksaveasfilename", lambda **_: str(target))
+    window.save.invoke()
+    content = target.read_text(encoding="utf-8")
+    assert "Findings:" in content and "NOT CHECKED" in content and "Answer: yes" in content
+    assert window.env.home not in content and "~" in content
+    assert "python -m" not in content and "Reference:" not in content
+    assert not any(secret in content for secret in SECRETS.values())

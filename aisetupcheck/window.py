@@ -5,7 +5,7 @@ import os
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from . import session, tracker
 
@@ -38,12 +38,16 @@ class Window:
         ttk.Label(top, text=WARNING, foreground=_COLOURS["high"], wraplength=_WIDTH).pack(anchor="w")
         row = ttk.Frame(top)
         row.pack(fill="x", pady=(8, 0))
-        self.status = ttk.Label(row, font=("TkDefaultFont", 14, "bold"), wraplength=_WIDTH - 140)
-        self.status.pack(side="left")
+        self.status = ttk.Label(row, font=("TkDefaultFont", 14, "bold"), wraplength=_WIDTH)
+        self.status.pack(anchor="w")
+        row = ttk.Frame(top)
+        row.pack(fill="x", pady=(6, 0))
         self.again = ttk.Button(row, text="Check again", command=self.check)
-        self.again.pack(side="right")
+        self.again.pack(side="left")
         self.to_questions = ttk.Button(row, text="Checklist", command=self.show_questions)
-        self.to_questions.pack(side="right", padx=(0, 8))
+        self.to_questions.pack(side="left", padx=(8, 0))
+        self.save = ttk.Button(row, text="Save report", command=self.save_report)
+        self.save.pack(side="left", padx=(8, 0))
         self.questions = None
         self.message = ttk.Label(top, wraplength=_WIDTH)
         self.message.pack(anchor="w")
@@ -82,7 +86,7 @@ class Window:
         if self.busy:
             return
         self.busy = True
-        for button in [self.again, *self.setup_buttons, *self.buttons]:
+        for button in [self.again, self.save, *self.setup_buttons, *self.buttons]:
             button.state(["disabled"])
         box = {}
 
@@ -100,7 +104,7 @@ class Window:
                 self.root.after(50, wait)
                 return
             self.busy = False
-            for button in [self.again, *self.setup_buttons, *self.buttons]:
+            for button in [self.again, self.save, *self.setup_buttons, *self.buttons]:
                 if button.winfo_exists():
                     button.state(["!disabled"])
             done(box.get("value"), box.get("error"))
@@ -146,6 +150,23 @@ class Window:
             os.remove(record.name)
         except OSError:
             pass
+
+    def save_report(self):
+        if self.data is None:
+            self.message.configure(text="There are no results to save yet.")
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title="Save report", initialfile="AI Setup Check report.txt",
+            defaultextension=".txt", filetypes=[("Text file", "*.txt")],
+        )
+        if not path:
+            return
+        try:
+            session.save_report(self.env, self.data, path)
+        except OSError:
+            self.message.configure(text="The report could not be saved there. Try another folder.")
+            return
+        self.message.configure(text="Report saved. It lists your settings, so share it only with someone you trust.")
 
     def mark(self, reference, expected):
         def done(note, error):
