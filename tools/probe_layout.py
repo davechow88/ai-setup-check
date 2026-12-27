@@ -30,7 +30,7 @@ def walk(folder, depth=0):
     except OSError as error:
         print("  " * depth + f"(cannot list: {type(error).__name__})")
         return
-    for name in names[:60]:
+    for name in names[:500]:
         path = os.path.join(folder, name)
         is_dir = os.path.isdir(path)
         print("  " * depth + name + ("/" if is_dir else ""))
