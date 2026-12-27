@@ -1,3 +1,4 @@
+import gc
 import json
 from pathlib import Path
 
@@ -85,6 +86,8 @@ def window(env):
     settle(view)
     yield view
     root.destroy()
+    del view
+    gc.collect()  # free this window's Tk objects here, not on a later test's thread
 
 
 def test_window_shows_findings_and_no_secret(window):
@@ -142,3 +145,9 @@ def test_redrawing_keeps_the_scroll_position(window):
     window.render()
     window.root.update()
     assert before > 0 and abs(window.canvas.yview()[0] - before) < 0.02
+
+
+def test_redrawing_reuses_the_checklist_variables(window):
+    before = dict(window.choices)
+    window.render()
+    assert before and window.choices == before

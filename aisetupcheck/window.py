@@ -23,6 +23,9 @@ class Window:
     def __init__(self, root, env):
         self.root, self.env = root, env
         self.data, self.busy, self.buttons = None, False, []
+        # Made once and kept: Python may free a discarded Tk variable on the
+        # checking thread, and Tk then ends the whole program.
+        self.choices = {}
         root.title("AI Setup Check")
         root.geometry(f"{_WIDTH + 60}x680")
         root.minsize(480, 360)
@@ -225,7 +228,8 @@ class Window:
             row = ttk.Frame(self.body, padding=(0, 4))
             row.pack(fill="x")
             self._label(row, f"{number}. {question}")
-            choice = tk.StringVar(row, value=answers.get(number, ""))
+            choice = self.choices.get(number) or self.choices.setdefault(number, tk.StringVar(self.root))
+            choice.set(answers.get(number, ""))
             buttons = ttk.Frame(row)
             buttons.pack(anchor="w")
             for value in session.ANSWERS:
@@ -233,7 +237,6 @@ class Window:
                     buttons, text=value.title(), value=value, variable=choice,
                     command=lambda n=number, c=choice: self._answer(n, c.get()),
                 ).pack(side="left", padx=(16, 0))
-            row.choice = choice  # keep the variable alive with its row
 
     def _answer(self, number, answer):
         try:
