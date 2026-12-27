@@ -235,7 +235,10 @@ class Window:
                     command=lambda n=number, c=choice: self._answer(n, c.get()),
                 ).pack(side="left", padx=(16, 0))
             row.choice = choice  # keep the variable alive with its row
-        self.root.update_idletasks()
+        # Once laid out. Forcing that here (update_idletasks) crashed Tk on macOS.
+        self.root.after_idle(lambda: self._scroll_to(position))
+
+    def _scroll_to(self, position):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
         self.canvas.yview_moveto(position)
 

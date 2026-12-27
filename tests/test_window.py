@@ -133,3 +133,12 @@ def test_install_buttons_only_in_packaged_program(window, monkeypatch):
     settle(window)
     # A check has been saved, so it can be removed even without installing.
     assert [b.cget("text") for b in window.setup_buttons] == ["Install (checks every hour)", "Remove saved data"]
+
+
+def test_redrawing_keeps_the_scroll_position(window):
+    window.canvas.yview_moveto(0.5)
+    window.root.update()
+    before = window.canvas.yview()[0]
+    window.render()
+    window.root.update()
+    assert before > 0 and abs(window.canvas.yview()[0] - before) < 0.02
