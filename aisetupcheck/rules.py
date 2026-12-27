@@ -496,6 +496,11 @@ def hook_contacts_internet(data):
     if data.get("type") != "command":
         return None  # prompt, agent and tool hooks can act in ways text does not show
     command = data.get("command", "")
+    # A lone echo or printf only prints, whatever words it prints.
+    if not data.get("scripts") and not data.get("unread_script") and re.fullmatch(
+        r"\s*(echo|printf)\b[^;&|<>`$()\\\n\r]{0,2000}", command
+    ):
+        return False
     texts = [command[:200_000]] + [s[:200_000] for s in data.get("scripts", [])]
     if any(_NETWORK_TEXT.search(t) or _remote_url(t) for t in texts):
         return True
@@ -513,7 +518,7 @@ def rule_internet_hook(item, env):
     if item.kind == "hook" and hook_contacts_internet(item.data):
         yield Finding(
             6, MEDIUM, item.name, item.location,
-            "This runs automatically and can send information off your computer.",
+            "This runs automatically and may send information off your computer.",
             "Remove the hook unless you know what it sends and where.",
             "Hook may contact the internet.",
         )
@@ -587,12 +592,4 @@ def apply(result, env):
             result.skip(f"{label(item)} in {item.location}", "which programs Docker Compose starts is set in another file")
         if item.kind == "hook" and hook_contacts_internet(item.data) is None:
             result.skip(f"{item.name} in {item.location}", "could not tell whether this hook contacts the internet")
-    for what in sorted(result.oversize):
-        result.findings.append(Finding(
-            9, MEDIUM, "Settings too large to check", what,
-            "Part of this was not looked at, so it could hide anything.",
-            "Look at it yourself or ask your trainer. It cannot be marked as expected.",
-            "Too large to check completely.",
-            item_id=f"oversize|{what}",
-        ))
     sort(result.findings)

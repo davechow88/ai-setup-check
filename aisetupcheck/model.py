@@ -61,7 +61,9 @@ class ScanResult:
         self.reading = ""  # which app is being read
         self.incomplete = set()  # apps where something could not be read
         self.failures = set()  # (app, what) for each failed read
-        self.oversize = set()  # things too large to check completely
+        self.gaps = []  # (what, reason): should have been checked and was not
+        self.unreadable = []  # gaps where reading went wrong this time
+        self.new_gaps = []  # ids of unreadable parts nobody has been told about
         self.projects = None  # (file listing the projects, project folders)
 
     def add(self, item):
@@ -72,12 +74,13 @@ class ScanResult:
         self.items.append(item)
 
     def too_large(self, what, reason="too large to check completely"):
-        """Unlike other gaps this is also a finding: anyone can pad a setting."""
-        self.oversize.add(str(what))
         self.skip(what, reason, failed=True)
 
-    def skip(self, what, reason, failed=False):
-        """Record something not checked. failed means a read went wrong this time."""
+    def skip(self, what, reason, failed=False, important=False):
+        """Record something not checked. failed means a read went wrong this time.
+
+        Failed and important entries are gaps, shown before the findings.
+        """
         if failed and self.reading:
             self.incomplete.add(self.reading)
             self.failures.add((self.reading, str(what)))
@@ -85,3 +88,7 @@ class ScanResult:
         if entry not in self._skipped:
             self._skipped.add(entry)
             self.not_checked.append(entry)
+            if failed or important:
+                self.gaps.append(entry)
+            if failed:
+                self.unreadable.append(entry)

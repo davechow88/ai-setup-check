@@ -91,8 +91,13 @@ python -m aisetupcheck expected REFERENCE
 python -m aisetupcheck unexpected REFERENCE
 ```
 
-An accepted finding comes back if the item changes. An extension or plugin
-update counts as a change.
+An accepted finding comes back if the item changes. A plugin update counts as a
+change. A browser extension update counts only if what the extension may do
+changes.
+
+Anything that should have been checked and was not, such as a broken or very
+large settings file, is shown before the findings. An automatic check notifies
+you once when this first happens.
 
 The record is kept on this computer only, in `%LOCALAPPDATA%\AISetupCheck`
 (Windows) or `~/Library/Application Support/AISetupCheck` (macOS). It holds
@@ -120,7 +125,6 @@ Project settings are read only for folders Claude Code already has on record.
 | 6 | Medium | A hook that may contact the internet |
 | 7 | Medium, Low if optional | A browser extension with access to all websites, or control of the browser |
 | 8 | Medium | A server, hook, plugin or extension that is new or changed |
-| 9 | Medium | Something too large to check completely. It cannot be marked as expected |
 
 ## Not checked
 
@@ -135,7 +139,7 @@ Project settings are read only for folders Claude Code already has on record.
 - What helper commands do (`apiKeyHelper`, `statusLine`, `headersHelper` and
   similar), which Claude Code runs by itself
 - Which programs Docker Compose starts
-- Anything past the size limits; this is reported as a finding (rule 9)
+- Anything past the size limits; this is shown as "could not be checked"
 - Claude Code's sandbox setting that allows sandboxed commands without asking
 - Whether a plugin, hook or server is switched off
 - Settings on network shares (opening them would make a network call)

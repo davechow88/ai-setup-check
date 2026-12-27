@@ -60,13 +60,17 @@ def send(platform, body):
 def messages(result):
     """[(text, ids of the findings it announces)] for one check."""
     fresh = [f for f in result.findings if f.id in result.fresh]
-    if not fresh:
-        return []
+    parts = len(result.new_gaps)
+    unchecked = f"{parts} part{'s' if parts != 1 else ''} of your settings could not be checked"
     if result.first_check:
         # One summary instead of a pile of pop-ups for what was already there.
+        if not fresh and not parts:
+            return []
         count = len(fresh)
-        return [(f"First check: {count} thing{'s' if count != 1 else ''} to look at. Open AI Setup Check.",
-                 [f.id for f in fresh])]
+        said = [f"{count} thing{'s' if count != 1 else ''} to look at"] if count else []
+        said += [unchecked] if parts else []
+        return [(f"First check: {', and '.join(said)}. Open AI Setup Check.",
+                 [f.id for f in fresh] + result.new_gaps)]
     groups = {}
     for finding in fresh:
         groups.setdefault(finding.item_id, []).append(finding)
@@ -75,4 +79,6 @@ def messages(result):
         first = found[0]
         detail = first.detail if len(found) == 1 else f"{len(found)} things to check."
         out.append((result.scrubber.clean(f"{first.item}: {detail}"), [f.id for f in found]))
+    if parts:
+        out.append((f"{unchecked[0].upper()}{unchecked[1:]}. Open AI Setup Check.", result.new_gaps))
     return out

@@ -107,10 +107,12 @@ def extension(env, version, permissions):
           {"name": "Tool", "version": version, "permissions": permissions})
 
 
-def test_extension_update_is_a_change_not_a_new_item(env):
+def test_extension_is_changed_only_when_its_access_changes(env):
     extension(env, "1.0", ["tabs"])
     check(env)
     extension(env, "1.1", ["tabs"])
+    assert not check(env).findings
+    extension(env, "1.2", ["tabs", "cookies"])
     assert [f.detail for f in check(env).findings] == ["Changed extension since an earlier check."]
 
 
@@ -163,7 +165,7 @@ def test_removed_then_added_again_is_new(env):
     assert len(rule8(check(env))) == 1
 
 
-@pytest.mark.parametrize("content", ["{", "[]", '{"version": 2, "items": {"a": 1}, "expected": {}, "seen": {}}'])
+@pytest.mark.parametrize("content", ["{", "[]", '{"version": 3, "items": {"a": 1}, "expected": {}, "seen": {}}'])
 def test_damaged_record_is_reported(env, content):
     desktop(env, a=CLEAN)
     write(Path(tracker.state_dir(env)) / "state.json", content)

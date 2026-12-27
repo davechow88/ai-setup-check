@@ -34,7 +34,7 @@ def test_mark_and_undo(env):
 
 
 def test_wording_never_claims_safety():
-    assert "does not mean" in session.headline({"findings": []})
+    assert "does not mean" in session.headline({"findings": [], "could_not_check": []})
     assert "safe" in session.problem(OSError("secret")) and "secret" not in session.problem(OSError("secret"))
 
 

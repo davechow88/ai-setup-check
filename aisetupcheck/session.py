@@ -101,6 +101,10 @@ def problem(error):
 
 def headline(data):
     count = len(data["findings"])
+    parts = len(data["could_not_check"])
+    gaps = f"{parts} part{'s' if parts != 1 else ''} could not be checked"
     if count:
-        return f"{count} thing{'s' if count != 1 else ''} to look at"
+        return f"{count} thing{'s' if count != 1 else ''} to look at" + (f", and {gaps}" if parts else "")
+    if parts:
+        return f"{gaps[0].upper()}{gaps[1:]}. Do not treat this as safe."
     return "No findings in what was checked. This does not mean your computer is safe."

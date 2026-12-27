@@ -29,6 +29,6 @@ def collect(env, result):
         for name in safe.listdir(packages, result):
             if "claude" in name.lower():
                 installed = True
-                result.skip(os.path.join(packages, name), "Microsoft Store style install; its settings are not read yet")
+                result.skip(os.path.join(packages, name), "Microsoft Store style install; its settings are not read yet", important=True)
     if installed:
-        result.skip("Claude desktop extensions", "their install folder and settings are not yet confirmed")
+        result.skip("Claude desktop extensions", "their install folder and settings are not yet confirmed", important=True)

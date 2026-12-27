@@ -27,6 +27,7 @@ def as_data(result):
     return {
         "first_check": result.first_check,
         "checked": counts,
+        "could_not_check": [{"what": clean(w), "reason": clean(r)} for w, r in result.gaps],
         "findings": [plain(f) for f in result.findings],
         "marked_expected": [plain(f) for f in result.expected],
         "not_checked": [{"what": clean(w), "reason": clean(r)} for w, r in result.not_checked]
@@ -46,6 +47,10 @@ def as_text(result):
     lines.append(f"Looked at: {checked or 'no AI settings or extensions were found'}")
     if data["first_check"]:
         lines.append("This first check is the starting point. Later checks report what is new or changed.")
+    if data["could_not_check"]:
+        lines += ["", "COULD NOT BE CHECKED (there may be problems here):"]
+        lines += [f"  - {e['what']}: {e['reason']}" for e in data["could_not_check"]]
+        lines.append("")
     lines.append(f"Findings: {len(data['findings'])}")
     for f in data["findings"]:
         lines += [

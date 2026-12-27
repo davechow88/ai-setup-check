@@ -15,7 +15,7 @@ import time
 from . import rules
 from .model import MEDIUM, Finding
 
-VERSION = 2
+VERSION = 3
 _WATCHED = {"mcp_server": "server", "hook": "hook", "plugin": "plugin", "browser_extension": "extension"}
 
 
@@ -31,7 +31,10 @@ def state_dir(env):
 
 def fingerprint(item):
     data = item.data
-    if item.kind == "permissions":
+    if item.kind == "browser_extension":
+        # Browsers update extensions often. Only what one may do counts.
+        data = {k: sorted(set(v)) if isinstance(v, list) else v for k, v in data.items() if k != "version"}
+    elif item.kind == "permissions":
         # Claude Code adds narrow rules during normal use. Only risky parts count.
         data = {
             "default_mode": data.get("default_mode"),
@@ -66,6 +69,8 @@ def load(folder, result):
         if state.get("version") != VERSION or not all(
             isinstance(state.get(k), dict) for k in ("items", "expected", "seen")
         ) or not all(isinstance(state.get(k, {}), dict) for k in ("pending", "seen_app")):
+            raise ValueError
+        if not isinstance(state.get("gaps", []), list) or not all(isinstance(k, str) for k in state.get("gaps", [])):
             raise ValueError
         if not all(
             isinstance(v, list) and all(isinstance(k, str) for k in v) for v in state.get("pending", {}).values()
@@ -234,6 +239,10 @@ def compare(state, result, first):
     return prints
 
 
+def _gap_ids(result):
+    return {"gap:" + _key(what) for what, _ in result.unreadable}
+
+
 def check(env, result, announce=None):
     """A scheduled or manual check: compare, then record what was reported.
 
@@ -245,10 +254,20 @@ def check(env, result, announce=None):
     with locked(folder):
         state, first = load(folder, result)
         prints = compare(state, result, first)
+        # Parts that could not be checked are announced once, until they clear.
+        gaps = _gap_ids(result)
+        told = gaps & set(state.get("gaps", []))
+        if first or "gaps" not in state or not announce:
+            result.new_gaps = sorted(gaps) if first else []
+        else:
+            result.new_gaps = sorted(gaps - told)
+        if not announce or not result.new_gaps:
+            told = gaps
+        state["gaps"] = sorted(told)
         if announce:
             # A first summary that could not be shown is still owed.
             if first:
-                state["summary_owed"] = bool(result.fresh)
+                state["summary_owed"] = bool(result.fresh or result.new_gaps)
             elif state.get("summary_owed"):
                 result.first_check = True
         else:
@@ -270,7 +289,7 @@ def check(env, result, announce=None):
         save(folder, state)
     if not announce:
         return
-    delivered = result.fresh - set(announce(result))
+    delivered = (result.fresh | set(result.new_gaps)) - set(announce(result))
     if not delivered:
         return
     if not os.path.isdir(folder):
@@ -278,6 +297,7 @@ def check(env, result, announce=None):
     with locked(folder):
         state, _ = load(folder, result)
         state["summary_owed"] = False
+        state["gaps"] = sorted(set(state.get("gaps", [])) | (delivered & set(result.new_gaps)))
         for key in delivered:
             if key in reported:
                 state["seen"][key], state.setdefault("seen_app", {})[key] = reported[key]
@@ -294,7 +314,7 @@ def set_expected(env, result, reference, expected=True):
         prints = compare(state, result, first)
         pool = result.findings if expected else result.expected
         finding = next((f for f in pool if f.reference == reference), None)
-        if finding is None or finding.rule == 9:  # cannot be checked, so cannot be approved
+        if finding is None:
             return None
         key = _key(finding.item_id)
         if expected:

@@ -182,14 +182,13 @@ class Window:
         self._label(card, "What to do: " + finding["action"])
         self._label(card, "Where: " + finding["location"], foreground=_COLOURS["low"])
         reference = finding["reference"]
-        if finding["rule"] != 9:
-            self._button(card, "Mark as expected", lambda: self.mark(reference, True))
+        self._button(card, "Mark as expected", lambda: self.mark(reference, True))
 
     def render(self):
+        position = self.canvas.yview()[0]  # stay put after a button
         for child in self.body.winfo_children():
             child.destroy()
         self.buttons = []
-        self.canvas.yview_moveto(0)
         data = self.data
         if data is None:
             return
@@ -197,6 +196,13 @@ class Window:
         self._label(self.body, data["automatic"], foreground=_COLOURS["low"])
         if data["first_check"]:
             self._label(self.body, "This first check is the starting point. Later checks report what is new or changed.")
+        if data["could_not_check"]:
+            self._heading("Could not be checked")
+            self._label(self.body, "There may be problems in these. Ask your trainer.", foreground=_COLOURS["medium"])
+            for entry in data["could_not_check"]:
+                self._label(self.body, f"- {entry['what']}: {entry['reason']}")
+            if data["findings"]:
+                self._heading("To look at")
         for finding in data["findings"]:
             self._card(finding)
 
@@ -229,6 +235,9 @@ class Window:
                     command=lambda n=number, c=choice: self._answer(n, c.get()),
                 ).pack(side="left", padx=(16, 0))
             row.choice = choice  # keep the variable alive with its row
+        self.root.update_idletasks()
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self.canvas.yview_moveto(position)
 
     def _answer(self, number, answer):
         try:
