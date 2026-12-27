@@ -151,3 +151,7 @@ def test_redrawing_reuses_the_checklist_variables(window):
     before = dict(window.choices)
     window.render()
     assert before and window.choices == before
+
+
+def test_a_finished_check_leaves_no_stuck_record(window):
+    assert not Path(tracker.state_dir(window.env), "stuck.txt").exists()

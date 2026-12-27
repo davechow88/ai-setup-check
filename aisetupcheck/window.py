@@ -1,16 +1,19 @@
 """The report window. All text from files is shown as plain text."""
 
+import faulthandler
+import os
 import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import session
+from . import session, tracker
 
 WARNING = "Not security reviewed. Do not rely on it to protect your computer."
 _COLOURS = {"high": "#d1242f", "medium": "#b35900", "low": "#6e7781"}
 _WIDTH = 720
 _LIMIT = 600
+_SLOW = 60  # seconds before a check records where it is busy
 
 
 def _text(value):
@@ -107,8 +110,10 @@ class Window:
     def check(self, note=""):
         self.status.configure(text="Checking...")
         self.message.configure(text=note)
+        record = None if self.busy else self._watch()
 
         def done(data, error):
+            self._unwatch(record)
             if error:
                 # Old results would look current, so remove them.
                 self.data = None
@@ -120,6 +125,27 @@ class Window:
             self.render_setup(data["setup"])
 
         self._background(lambda: session.run_check(self.env), done)
+
+    def _watch(self):
+        """If a check hangs, stuck.txt says which lines of this program are running."""
+        try:
+            folder = tracker.state_dir(self.env)
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            record = open(os.path.join(folder, "stuck.txt"), "w", encoding="utf-8")
+        except OSError:
+            return None
+        faulthandler.dump_traceback_later(_SLOW, repeat=True, file=record)
+        return record
+
+    def _unwatch(self, record):
+        if record is None:
+            return
+        faulthandler.cancel_dump_traceback_later()
+        record.close()
+        try:
+            os.remove(record.name)
+        except OSError:
+            pass
 
     def mark(self, reference, expected):
         def done(note, error):
@@ -245,7 +271,18 @@ class Window:
             self.message.configure(text="Your answer could not be saved.")
 
 
-def show(env):
+def _report_and_close(window, path):
+    """For the build test: save the headline once the first check is shown."""
+    if window.busy:
+        window.root.after(200, _report_and_close, window, path)
+        return
+    window.root.update()
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(window.status.cget("text"))
+    window.root.destroy()
+
+
+def show(env, selftest=None):
     if sys.platform == "win32":
         import ctypes
 
@@ -256,4 +293,6 @@ def show(env):
     root = tk.Tk()
     window = Window(root, env)
     window.check()
+    if selftest:
+        root.after(200, _report_and_close, window, selftest)
     root.mainloop()

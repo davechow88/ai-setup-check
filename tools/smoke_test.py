@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -31,12 +32,30 @@ def check(what, condition):
     print(f"ok: {what}")
 
 
+def window_shows_results(built, env):
+    """Open the packaged window and wait for its first check to be displayed."""
+    path = os.path.join(tempfile.mkdtemp(), "headline.txt")
+    try:
+        subprocess.run([built, "window", "--selftest", path], check=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        stuck = os.path.join(tracker.state_dir(env), "stuck.txt")
+        if os.path.exists(stuck):
+            with open(stuck, encoding="utf-8") as handle:
+                print(handle.read()[-6000:])
+        raise SystemExit("FAILED: the window never finished its first check")
+    with open(path, encoding="utf-8") as handle:
+        headline = handle.read()
+    print("window headline:", headline)
+    check("window shows results", "look at" in headline or "No findings" in headline or "be checked" in headline)
+
+
 def main():
     if not os.environ.get("CI"):
         raise SystemExit("Only for build machines.")
     built = os.path.abspath(sys.argv[1])
     env = Env.detect()
 
+    window_shows_results(built, env)
     subprocess.run([built, "install"], check=True, timeout=180)
     check("program copied", os.path.exists(install.executable(env)))
     check("hourly check registered", schedule.is_installed(env))

@@ -24,6 +24,7 @@ def main(argv=None):
         help="default: open the window",
     )
     parser.add_argument("reference", nargs="?", help="the reference shown next to a finding")
+    parser.add_argument("--selftest", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="print results as JSON")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
@@ -38,7 +39,7 @@ def main(argv=None):
         except ImportError:
             _print("This Python cannot open windows. Run: python -m aisetupcheck scan\n")
             return 1
-        window.show(env)
+        window.show(env, args.selftest)
         return 0
     if command == "hourly":
         return hourly.run(env)
