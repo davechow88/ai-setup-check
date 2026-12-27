@@ -817,7 +817,7 @@ def test_approving_a_card_covers_its_places_but_not_a_new_one(env):
     extension_in(env, "Profile 4")
     sent = run_hourly(env)
     assert len(sent) == 1 and sent[0].startswith("E: ")
-    assert {len(c["references"]) for c in report.as_data(scan(env))["findings"]} == {2}
+    assert [len(c["references"]) for c in report.as_data(check(env))["findings"]] == [2, 2]  # all sites, and new
 
 
 def test_a_card_is_approved_whole_or_not_at_all(env):
